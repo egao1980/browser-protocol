@@ -26,7 +26,8 @@
 ;;;;                    ADD-AUDIO-CHUNK, TRACK-BUFFER, MIX-PLACED, MIX-RECORDING
 ;;;;   tap.lisp         AUDIO-TAP-SCRIPT: the page-side Web Audio tap
 ;;;;   ffmpeg.lisp      FIND-FFMPEG, FFMPEG-ARGUMENTS, RUN-FFMPEG
-;;;;   recording.lisp   START-RECORDING, STOP-RECORDING, ADD-AUDIO-FILE,
+;;;;   recording.lisp   START-RECORDING, STOP-RECORDING, PAUSE-RECORDING,
+;;;;                    RESUME-RECORDING, WITH-RECORDING-PAUSED, ADD-AUDIO-FILE,
 ;;;;                    WRITE-VIDEO, DISCARD-RECORDING, WITH-RECORDING
 
 (defpackage #:browser-protocol/record
@@ -74,7 +75,7 @@ Conditions are BROWSER-ERRORs: RECORDING-ERROR and below.")
    ;; Recordings (model.lisp)
    #:recording #:make-recording #:recording-p
    #:recording-backend #:recording-directory #:recording-audio-p
-   #:recording-active-p #:recording-frames #:recording-audio-tracks
+   #:recording-active-p #:recording-paused-p #:recording-frames #:recording-audio-tracks
    #:recording-audio-clips #:recording-start-time #:recording-stop-time
    #:recording-warnings
    ;; Video timing (video.lisp)
@@ -88,6 +89,7 @@ Conditions are BROWSER-ERRORs: RECORDING-ERROR and below.")
    #:find-ffmpeg #:ffmpeg-arguments #:run-ffmpeg
    ;; Recording (recording.lisp)
    #:start-recording #:stop-recording #:add-audio-file #:write-video
-   #:discard-recording #:with-recording))
+   #:discard-recording #:with-recording
+   #:pause-recording #:resume-recording #:with-recording-paused))
 
 (in-package #:browser-protocol/record)

@@ -57,8 +57,14 @@
 (defgeneric dom-snapshot (backend)
   (:documentation "Current DOM as a string or node plist."))
 
-(defgeneric screenshot (backend &key)
-  (:documentation "PNG octets (vector of unsigned-byte 8)."))
+(defgeneric screenshot (backend &key full-page clip selector format quality)
+  (:documentation "Image octets (vector of unsigned-byte 8), PNG unless FORMAT
+   says otherwise (Playwright's page.screenshot). With no options, the
+   viewport. FULL-PAGE true: the whole scrollable page. CLIP: a region in CSS
+   pixels of the page, a plist (:x :y :width :height) or a hash-table.
+   SELECTOR: the bounding box of the first element it matches (no element:
+   BROWSER-ERROR). FORMAT :png (default), :jpeg or :webp; QUALITY 0..100 for
+   :jpeg and :webp. The mock backend records the options it got."))
 
 (defgeneric click (backend &key selector x y)
   (:documentation "Click SELECTOR or coordinates X/Y."))
@@ -70,10 +76,28 @@
   (:documentation "Scroll SELECTOR or the viewport by DX/DY."))
 
 (defgeneric eval-js (backend expression)
-  (:documentation "Evaluate JS EXPRESSION. → result."))
+  (:documentation "Evaluate JS EXPRESSION. → result. A Promise is awaited
+   (Playwright's evaluate): its value is the result, a rejection signals
+   BROWSER-ERROR like a thrown exception. For the Promise RemoteObject
+   itself, send Runtime.evaluate with CDP-CALL."))
 
-(defgeneric print-pdf (backend &key)
-  (:documentation "Print the current page to PDF octets."))
+(defgeneric print-pdf (backend &key landscape display-header-footer print-background
+                                    scale paper-width paper-height page-size margins
+                                    prefer-css-page-size page-ranges
+                                    header-template footer-template)
+  (:documentation "Print the current page to PDF octets. Options left out keep
+   the browser's defaults (Chrome: Letter, 0.4 in margins, no backgrounds,
+   CSS @page size ignored). PAPER-WIDTH / PAPER-HEIGHT are inches; PAGE-SIZE
+   (:a3 :a4 :a5 :letter :legal :tabloid) sets both. MARGINS: inches, one
+   number for all four or a list (top right bottom left).
+   PREFER-CSS-PAGE-SIZE true lets the document's @page size win.
+   PAGE-RANGES is a string (\"1-3, 5\"). The rest map to Page.printToPDF's
+   options of the same name. The mock backend records the options it got."))
+
+(defgeneric set-input-files (backend selector paths)
+  (:documentation "Set the files of the <input type=file> SELECTOR matches
+   (Playwright's setInputFiles). PATHS: a pathname designator or a list of
+   them; NIL clears the input. No element: BROWSER-ERROR. → PATHS."))
 
 (defgeneric connect-browser (backend &key url ws-url)
   (:documentation "Attach to a browser. URL / WS-URL are optional CDP endpoints."))
@@ -94,12 +118,13 @@
 
 (%define-browser-around navigate (url &key wait-until timeout))
 (%define-browser-around dom-snapshot ())
-(%define-browser-around screenshot (&key))
+(%define-browser-around screenshot (&key &allow-other-keys))
 (%define-browser-around click (&key selector x y))
 (%define-browser-around type-text (text &key selector x y))
 (%define-browser-around scroll (&key selector x y dx dy))
 (%define-browser-around eval-js (expression))
-(%define-browser-around print-pdf (&key))
+(%define-browser-around print-pdf (&key &allow-other-keys))
+(%define-browser-around set-input-files (selector paths))
 (%define-browser-around connect-browser (&key url ws-url))
 (%define-browser-around close-browser ())
 (%define-browser-around list-targets ())
@@ -110,8 +135,8 @@
 (defmethod dom-snapshot ((backend null))
   (dom-snapshot (%ensure-backend backend)))
 
-(defmethod screenshot ((backend null) &key)
-  (screenshot (%ensure-backend backend)))
+(defmethod screenshot ((backend null) &rest options &key &allow-other-keys)
+  (apply #'screenshot (%ensure-backend backend) options))
 
 (defmethod click ((backend null) &key selector x y)
   (click (%ensure-backend backend) :selector selector :x x :y y))
@@ -125,8 +150,11 @@
 (defmethod eval-js ((backend null) expression)
   (eval-js (%ensure-backend backend) expression))
 
-(defmethod print-pdf ((backend null) &key)
-  (print-pdf (%ensure-backend backend)))
+(defmethod print-pdf ((backend null) &rest options &key &allow-other-keys)
+  (apply #'print-pdf (%ensure-backend backend) options))
+
+(defmethod set-input-files ((backend null) selector paths)
+  (set-input-files (%ensure-backend backend) selector paths))
 
 (defmethod connect-browser ((backend null) &key url ws-url)
   (connect-browser (%ensure-backend backend) :url url :ws-url ws-url))
@@ -146,11 +174,24 @@
             do (setf (gethash k h) v))
     h))
 
+(defun %camel-name (name)
+  "A symbol name as Lisp code spells it → CDP's camelCase: request-id →
+   requestId, url-pattern → urlPattern."
+  (let ((parts (uiop:split-string (string-downcase name) :separator "-")))
+    (format nil "~a~{~:(~a~)~}" (first parts) (rest parts))))
+
 (defun %keyword-name (key)
+  "The JSON name of a plist / alist key. A string stays as it is. A symbol
+   whose name has a lowercase letter (:|requestId|) keeps it; any other is
+   camelCased (:request-id → \"requestId\"). :returnByValue reads as
+   RETURNBYVALUE and becomes \"returnbyvalue\": write :return-by-value."
   (cond
     ((stringp key) key)
-    ((or (keywordp key) (symbolp key))
-     (string-downcase (symbol-name key)))
+    ((symbolp key)
+     (let ((name (symbol-name key)))
+       (if (some #'lower-case-p name)
+           name
+           (%camel-name name))))
     (t (princ-to-string key))))
 
 (defun %jget (object key)
@@ -158,9 +199,12 @@
   (let ((keys (etypecase key
                 (string (list key
                               (intern (string-upcase key) :keyword)))
-                (symbol (list (string-downcase (symbol-name key))
-                              (symbol-name key)
-                              key)))))
+                (symbol (remove-duplicates
+                         (list (%keyword-name key)
+                               (string-downcase (symbol-name key))
+                               (symbol-name key)
+                               key)
+                         :test #'equal :from-end t)))))
     (cond
       ((hash-table-p object)
        (dolist (k keys)
@@ -178,15 +222,24 @@
        nil)
       (t nil))))
 
+(defun %plist-p (value)
+  (and (consp value) (keywordp (car value))))
+
+(defun %json-param-value (value)
+  "VALUE with the plists inside it made string-key hash-tables: a plist, a
+   list of plists, and the plists in a vector (json-protocol's arrays)."
+  (cond
+    ((%plist-p value) (%plist-to-ht value))
+    ((and (listp value) (%plist-p (car value)))
+     (mapcar #'%json-param-value value))
+    ((and (vectorp value) (not (stringp value)) (some #'%plist-p value))
+     (map 'vector #'%json-param-value value))
+    (t value)))
+
 (defun %plist-to-ht (plist)
   (let ((h (make-hash-table :test 'equal)))
     (loop for (k v) on plist by #'cddr
-          do (setf (gethash (%keyword-name k) h)
-                   (cond
-                     ((and (consp v) (keywordp (car v))) (%plist-to-ht v))
-                     ((and (listp v) (consp (car v)) (keywordp (caar v)))
-                      (mapcar #'%plist-to-ht v))
-                     (t v))))
+          do (setf (gethash (%keyword-name k) h) (%json-param-value v)))
     h))
 
 (defun %as-json-object (params)
@@ -197,7 +250,7 @@
     ((and (consp params) (consp (car params)))
      (let ((h (make-hash-table :test 'equal)))
        (dolist (pair params h)
-         (setf (gethash (%keyword-name (car pair)) h) (cdr pair)))))
+         (setf (gethash (%keyword-name (car pair)) h) (%json-param-value (cdr pair))))))
     (t params)))
 
 (defun %encode-json-string (value)

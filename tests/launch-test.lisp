@@ -111,3 +111,27 @@
   ;; No browser needed: a missing program is a BROWSER-ERROR, not a hang.
   (ok (signals (browser-protocol:launch-browser :executable "/nonexistent/chrome" :timeout 5)
                'browser-protocol:browser-error)))
+
+;;; #7: a launched browser does not outlive the image.
+
+(deftest image-exit-stops-launched-browsers
+  #+sbcl (ok (member 'browser-protocol::%close-launched-browsers sb-ext:*exit-hooks*)
+             "the exit hook is on sb-ext:*exit-hooks*")
+  (if (null (%chrome-executable))
+      (skip "no Chrome/Chromium (set CHROME_PATH)")
+      (let* ((b (browser-protocol:launch-browser))
+             (process (browser-protocol:chrome-browser-process b))
+             (run-dir (browser-protocol::%chrome-run-directory b)))
+        (ok (member b browser-protocol::*launched-browsers*) "registered while open")
+        ;; What the exit hook does when the image exits without CLOSE-BROWSER.
+        (browser-protocol::%close-launched-browsers)
+        (ok (not (stack-process:alive-p process)) "browser process stopped")
+        (ok (not (probe-file run-dir)) "temporary directory removed")
+        (ok (not (member b browser-protocol::*launched-browsers*)))
+        ;; A later CLOSE-BROWSER is harmless.
+        (ok (browser-protocol:close-browser b)))))
+
+(deftest close-browser-unregisters
+  (with-real-browser (b)
+    (ok (member b browser-protocol::*launched-browsers*)))
+  (ok (null browser-protocol::*launched-browsers*) "nothing left after WITH-BROWSER"))

@@ -1,7 +1,7 @@
 ;;;; Recording a page: the CDP side, external clips, the MP4.
 ;;;;
 ;;;; (START-RECORDING backend &key directory (audio t) max-width max-height
-;;;;   (quality 80)) -> an active RECORDING.
+;;;;   (quality 80) initial-bindings) -> an active RECORDING.
 ;;;;   BACKEND is a BROWSER-PROTOCOL:CDP-BROWSER-BACKEND (LAUNCH-BROWSER,
 ;;;;   CONNECT-CDP, MAKE-CDP-BROWSER-BACKEND); anything else signals
 ;;;;   BROWSER-ERROR. MAX-WIDTH and MAX-HEIGHT are NIL or positive integers,
@@ -10,7 +10,11 @@
 ;;;;   AudioContext must not wait for a user gesture runs in a browser started
 ;;;;   with --autoplay-policy=no-user-gesture-required; that is the caller's
 ;;;;   launch option, not the recording's.
-;;;;   First the two handlers below go on (ON-CDP-EVENT), then these commands,
+;;;;   INITIAL-BINDINGS: an alist (symbol . value) the reader thread binds
+;;;;   (see "Threads" below).
+;;;;   First the two handlers below go on (ON-CDP-EVENT, :CONSUME: frames and
+;;;;   the tap's binding calls never enter the backend's event buffer), then
+;;;;   these commands,
 ;;;;   in this order, each a CDP-CALL whose params are string-key hash-tables
 ;;;;   with CDP's camelCase names:
 ;;;;     with AUDIO:
@@ -26,14 +30,23 @@
 ;;;;   A BROWSER-ERROR from any of them removes the handlers, deletes a
 ;;;;   temporary directory and propagates. Then the recording's reader thread
 ;;;;   starts. While the recording is active it reads the transport:
-;;;;     (wait-for-cdp-event backend <a method no event has>
-;;;;                         :timeout *recording-pump-interval*)
-;;;;   in a loop: BROWSER-TIMEOUT means look again, BROWSER-DISCONNECTED ends
-;;;;   the thread quietly, any other ERROR ends it and is kept for
-;;;;   STOP-RECORDING. Events reach the handlers on whichever thread reads
-;;;;   them, this one or one running a command, so frames and chunks keep
-;;;;   coming while the caller sleeps, and the browser's other events still
-;;;;   reach the backend's buffer and handlers as before.
+;;;;     (pump-cdp-events backend :timeout *recording-pump-interval*)
+;;;;   in a loop: BROWSER-DISCONNECTED ends the thread quietly, any other
+;;;;   ERROR ends it and is kept for STOP-RECORDING. Events reach the handlers
+;;;;   on whichever thread reads them, this one or one running a command, so
+;;;;   frames and chunks keep coming while the caller sleeps, and the
+;;;;   browser's other events still reach the backend's buffer and handlers.
+;;;;
+;;;;   Threads (#17). While a recording runs, most events are read on its
+;;;;   reader thread, so the backend's other ON-CDP-EVENT handlers mostly run
+;;;;   there too. A new thread sees global values only: a handler writing to
+;;;;   a special its caller bound with LET writes the global value instead.
+;;;;   INITIAL-BINDINGS gives the reader thread bindings of its own (values,
+;;;;   not forms): useful for a mutable object (a stream, a hash-table, a
+;;;;   locked queue) the handlers write into; a PUSH onto a bound list still
+;;;;   changes the reader's binding only. Handlers may also run on the
+;;;;   caller's thread at the same time (a command waiting for its reply
+;;;;   reads too): state they share needs a lock.
 ;;;;
 ;;;;   Page.screencastFrame handler (params "data", "metadata", "sessionId"):
 ;;;;   1. While the recording is active: "data" decoded from base64 and
@@ -48,13 +61,28 @@
 ;;;;      this one is acked. Acking after keeping it means frames are numbered
 ;;;;      in arrival order even when the ack's wait reads the next frame (the
 ;;;;      handler runs again inside it).
-;;;;   3. The event leaves the backend's event buffer, so frames are not kept
-;;;;      twice.
+;;;;   3. The event never enters the backend's event buffer (:CONSUME), so
+;;;;      frames are not kept twice.
+;;;;   While the recording is paused (PAUSE-RECORDING), frames still in flight
+;;;;   are acked and dropped.
 ;;;;   Runtime.bindingCalled handler: when params "name" is
 ;;;;   +AUDIO-BINDING-NAME+ and the recording is active, (PARSE-AUDIO-CHUNK
 ;;;;   payload) then ADD-AUDIO-CHUNK; a BROWSER-ERROR from parsing is a
 ;;;;   RECORDING-WARNING with its text, and the chunk is dropped. Those events
-;;;;   leave the buffer; other bindings' events stay in it. (Page scripts can
+;;;;   skip the buffer; other bindings' events stay in it.
+;;;;
+;;;; (PAUSE-RECORDING recording) -> RECORDING. (RESUME-RECORDING recording)
+;;;;   -> RECORDING. (WITH-RECORDING-PAUSED (recording) &body body) (#18).
+;;;;   Pausing sends Page.stopScreencast {}: no frames arrive, and the
+;;;;   constant-rate schedule holds the last frame until the first one after
+;;;;   RESUME-RECORDING, which sends Page.startScreencast with the
+;;;;   recording's own parameters (step 5 above). Page audio keeps running.
+;;;;   For page changes that must not show in the film: a full-page
+;;;;   screenshot (it resizes the page), say. The recording stays active.
+;;;;   Pausing a paused one, or resuming a running one, does nothing. Not
+;;;;   active: RECORDING-STOPPED inside a CONTINUE restart, which returns
+;;;;   RECORDING. WITH-RECORDING-PAUSED resumes on the way out unless the
+;;;;   recording was stopped meanwhile. RECORDING-PAUSED-P tells. (Page scripts can
 ;;;;   call the binding too: what they send is taken like the tap's.)
 ;;;;
 ;;;; (STOP-RECORDING recording) -> RECORDING.
@@ -80,7 +108,8 @@
 ;;;;   (RECORDING, and that condition as CAUSE). Frames, tracks and clips
 ;;;;   received so far are kept in every case.
 ;;;;
-;;;; (ADD-AUDIO-FILE recording pathname &key at epoch) -> the new AUDIO-CLIP.
+;;;; (ADD-AUDIO-FILE recording pathname &key at epoch end duration loop)
+;;;;   -> the new AUDIO-CLIP.
 ;;;;   Reads the WAV now with AUDIO-PROTOCOL:READ-WAV (its conditions, and the
 ;;;;   file system's, reach the caller). AT: seconds on the recording's clock
 ;;;;   (a real; negative cuts the clip's start). EPOCH: seconds since 1970 on
@@ -89,6 +118,12 @@
 ;;;;   page's getUserMedia track starts). Neither: AT 0. Both: RECORDING-ERROR.
 ;;;;   Not reals: TYPE-ERROR. The clip goes after the others; the recording
 ;;;;   may be active or not.
+;;;;   END (on the start's clock: an epoch with EPOCH, else seconds on the
+;;;;   recording's clock) or DURATION (seconds) ends the clip there (#19): a
+;;;;   fake microphone whose track stopped early. LOOP true repeats the file
+;;;;   up to that end when it is shorter (the fake microphone loops its
+;;;;   file). Both END and DURATION, LOOP without either, or an end not after
+;;;;   the start: RECORDING-ERROR. AUDIO-CLIP-BUFFER is the cut buffer.
 ;;;;
 ;;;; (WRITE-VIDEO recording output &key (fps +default-fps+) tail
 ;;;;   (sample-rate +default-sample-rate+)) -> (MERGE-PATHNAMES output), or NIL
@@ -128,9 +163,9 @@
 
 (in-package #:browser-protocol/record)
 
-(defparameter +pump-method+ "BrowserProtocolRecord.pump"
-  "The method the reader thread waits for: no CDP event has it, so the wait
-only reads the transport.")
+(defun %own-binding-p (params)
+  "True for the tap's Runtime.bindingCalled params: the recording consumes those."
+  (equal +audio-binding-name+ (gethash "name" params)))
 
 (defun %cdp-params (&rest keys-and-values)
   "A fresh string-key hash-table of KEYS-AND-VALUES, every value kept."
@@ -138,11 +173,6 @@ only reads the transport.")
     (loop for (key value) on keys-and-values by #'cddr
           do (setf (gethash key h) value))
     h))
-
-(defun %take-from-buffer (backend method params)
-  "Remove the buffered METHOD event whose params are PARAMS (the very object
-the handler got), so the recording's events are not kept twice."
-  (browser-protocol::%cdp-take-event backend method (lambda (p) (eq p params))))
 
 (defun %frame-octets (params)
   "(values octets timestamp) of a Page.screencastFrame's PARAMS, or (values
@@ -162,8 +192,7 @@ NIL NIL reason) when the frame cannot be kept."
 (defun %frame-handler (recording backend)
   "The Page.screencastFrame handler: keep the frame (file header), then ack it."
   (lambda (params)
-    (%take-from-buffer backend "Page.screencastFrame" params)
-    (when (recording-active-p recording)
+    (when (and (recording-active-p recording) (not (recording-paused-p recording)))
       (multiple-value-bind (octets timestamp reason) (%frame-octets params)
         (if reason
             (%recording-warn recording reason)
@@ -171,7 +200,8 @@ NIL NIL reason) when the frame cannot be kept."
             ;; order whichever thread reads; the ack (which may read the next
             ;; frame, running this handler again) comes after, unlocked.
             (%with-recording-lock (recording)
-              (when (eq (%recording-state recording) :recording)
+              (when (and (eq (%recording-state recording) :recording)
+                         (not (%recording-paused-p recording)))
                 (let* ((n (1+ (%recording-frame-count recording)))
                        (path (merge-pathnames (format nil "frame-~6,'0d.jpg" n)
                                               (recording-directory recording))))
@@ -186,9 +216,9 @@ NIL NIL reason) when the frame cannot be kept."
 
 (defun %binding-handler (recording backend)
   "The Runtime.bindingCalled handler: the tap's chunks (file header)."
+  (declare (ignore backend))
   (lambda (params)
     (when (equal +audio-binding-name+ (gethash "name" params))
-      (%take-from-buffer backend "Runtime.bindingCalled" params)
       (when (recording-active-p recording)
         (let ((chunk (handler-case (parse-audio-chunk (gethash "payload" params))
                        (browser-protocol:browser-error (c)
@@ -203,9 +233,7 @@ NIL NIL reason) when the frame cannot be kept."
   "The reader thread: read the transport while RECORDING is active (file header)."
   (handler-case
       (loop while (recording-active-p recording)
-            do (handler-case
-                   (browser-protocol:wait-for-cdp-event backend +pump-method+ :timeout interval)
-                 (browser-protocol:browser-timeout () nil)))
+            do (browser-protocol:pump-cdp-events backend :timeout interval))
     ;; Before ERROR: a disconnect is a BROWSER-ERROR too.
     (browser-protocol:browser-disconnected () nil)
     (error (c)
@@ -218,7 +246,7 @@ reader thread joined (unless this is it)."
   (let ((backend (recording-backend recording))
         (handlers (%with-recording-lock (recording)
                     (shiftf (%recording-handlers recording) '()))))
-    (loop for (method . handler) in handlers
+    (loop for (method handler) in handlers
           do (browser-protocol:off-cdp-event backend method handler)))
   (let ((pump (%with-recording-lock (recording)
                 (setf (%recording-state recording) :stopped)
@@ -230,7 +258,18 @@ reader thread joined (unless this is it)."
             (unless (%recording-pump-condition recording)
               (setf (%recording-pump-condition recording) c))))))))
 
-(defun start-recording (backend &key directory (audio t) max-width max-height (quality 80))
+(defun %screencast-params (recording)
+  "Page.startScreencast's params (file header, step 5)."
+  (let ((screencast (%cdp-params "format" "jpeg" "quality" (%recording-quality recording)
+                                 "everyNthFrame" 1)))
+    (when (%recording-max-width recording)
+      (setf (gethash "maxWidth" screencast) (%recording-max-width recording)))
+    (when (%recording-max-height recording)
+      (setf (gethash "maxHeight" screencast) (%recording-max-height recording)))
+    screencast))
+
+(defun start-recording (backend &key directory (audio t) max-width max-height (quality 80)
+                                     initial-bindings)
   "Start recording BACKEND's page: screencast frames and page audio (file header)."
   (unless (typep backend 'browser-protocol:cdp-browser-backend)
     (error 'browser-protocol:browser-error
@@ -238,6 +277,10 @@ reader thread joined (unless this is it)."
   (check-type max-width (or null (integer 1)))
   (check-type max-height (or null (integer 1)))
   (check-type quality (integer 0 100))
+  (check-type initial-bindings list)
+  (dolist (binding initial-bindings)
+    (unless (and (consp binding) (symbolp (car binding)))
+      (error 'type-error :datum binding :expected-type '(cons symbol t))))
   (multiple-value-bind (dir temporary-p) (%recording-directory-for directory)
     (let ((recording (make-instance 'recording :backend backend :directory dir
                                                :temporary-p temporary-p :audio-p (and audio t)
@@ -246,12 +289,13 @@ reader thread joined (unless this is it)."
           (started nil))
       (unwind-protect
            (progn
-             (let ((handlers (list (cons "Page.screencastFrame" (%frame-handler recording backend))
-                                   (cons "Runtime.bindingCalled" (%binding-handler recording backend)))))
+             (let ((handlers (list (list "Page.screencastFrame" (%frame-handler recording backend) t)
+                                   (list "Runtime.bindingCalled" (%binding-handler recording backend)
+                                         #'%own-binding-p))))
                (%with-recording-lock (recording)
                  (setf (%recording-handlers recording) handlers))
-               (loop for (method . handler) in handlers
-                     do (browser-protocol:on-cdp-event backend method handler)))
+               (loop for (method handler consume) in handlers
+                     do (browser-protocol:on-cdp-event backend method handler :consume consume)))
              (when audio
                (browser-protocol:cdp-call backend "Runtime.enable" (%cdp-params))
                (browser-protocol:cdp-call backend "Runtime.addBinding"
@@ -263,16 +307,19 @@ reader thread joined (unless this is it)."
                    (setf (%recording-script-identifier recording) identifier)))
                (browser-protocol:cdp-call backend "Runtime.evaluate"
                                           (%cdp-params "expression" (audio-tap-script))))
-             (let ((screencast (%cdp-params "format" "jpeg" "quality" quality "everyNthFrame" 1)))
-               (when max-width (setf (gethash "maxWidth" screencast) max-width))
-               (when max-height (setf (gethash "maxHeight" screencast) max-height))
-               (browser-protocol:cdp-call backend "Page.startScreencast" screencast))
+             (browser-protocol:cdp-call backend "Page.startScreencast"
+                                        (%screencast-params recording))
              ;; A bt2 thread sees global values only: pass the interval in.
-             (let ((interval *recording-pump-interval*))
+             (let ((interval *recording-pump-interval*)
+                   ;; bt2 evaluates each binding's cdr: quote the values.
+                   (bindings (mapcar (lambda (b) (cons (car b) (list 'quote (cdr b))))
+                                     initial-bindings)))
                (%with-recording-lock (recording)
                  (setf (%recording-pump recording)
                        (bt2:make-thread (lambda () (%pump recording backend interval))
-                                        :name "browser-protocol recording"))))
+                                        :name "browser-protocol recording"
+                                        :initial-bindings
+                                        (append bindings bt2:*default-special-bindings*)))))
              (setf started t))
         (unless started
           (%detach recording)
@@ -333,15 +380,85 @@ reader thread joined (unless this is it)."
              :message (format nil "the recording's reader thread failed: ~a" condition))))
   recording)
 
-(defun add-audio-file (recording pathname &key at epoch)
-  "Put a WAV file on RECORDING's clock (file header)."
+(defun %recording-not-active (recording)
+  "RECORDING-STOPPED inside a CONTINUE restart: → T when continued."
+  (restart-case (error 'recording-stopped :recording recording)
+    (continue ()
+      :report "Return the recording unchanged."
+      t)))
+
+(defun pause-recording (recording)
+  "Stop the screencast for a while; the last frame holds (file header)."
+  (check-type recording recording)
+  (unless (recording-active-p recording)
+    (%recording-not-active recording)
+    (return-from pause-recording recording))
+  (unless (%with-recording-lock (recording)
+            (shiftf (%recording-paused-p recording) t))
+    (browser-protocol:cdp-call (recording-backend recording) "Page.stopScreencast" (%cdp-params)))
+  recording)
+
+(defun resume-recording (recording)
+  "Restart the screencast of a paused RECORDING with its parameters (file header)."
+  (check-type recording recording)
+  (unless (recording-active-p recording)
+    (%recording-not-active recording)
+    (return-from resume-recording recording))
+  (when (%with-recording-lock (recording)
+          (shiftf (%recording-paused-p recording) nil))
+    (browser-protocol:cdp-call (recording-backend recording) "Page.startScreencast"
+                               (%screencast-params recording)))
+  recording)
+
+(defmacro with-recording-paused ((recording) &body body)
+  "Run BODY with RECORDING paused; resume on the way out unless it was stopped."
+  (let ((r (gensym "RECORDING")))
+    `(let ((,r ,recording))
+       (pause-recording ,r)
+       (unwind-protect (progn ,@body)
+         (when (recording-active-p ,r)
+           (resume-recording ,r))))))
+
+(defun %cut-clip-buffer (recording buffer seconds loop)
+  "BUFFER ending after SECONDS, repeated up to there when LOOP (ADD-AUDIO-FILE)."
+  (unless (plusp seconds)
+    (error 'recording-error :recording recording
+                            :message (format nil "ADD-AUDIO-FILE: the clip ends ~as after it starts"
+                                             seconds)))
+  (let* ((rate (audio-protocol:pcm-buffer-sample-rate buffer))
+         (channels (audio-protocol:pcm-buffer-channels buffer))
+         (frames (audio-protocol:pcm-buffer-frames buffer))
+         (want (audio-protocol:seconds-to-frame seconds rate))
+         (source (if (and loop (< 0 frames want))
+                     (audio-protocol:loop-region buffer 0 frames :count (ceiling want frames))
+                     buffer))
+         (keep (min want (audio-protocol:pcm-buffer-frames source))))
+    (if (= keep (audio-protocol:pcm-buffer-frames source))
+        source
+        (audio-protocol:make-pcm-buffer
+         :sample-rate rate :channels channels :frames keep
+         :samples (subseq (audio-protocol:pcm-buffer-samples source) 0 (* keep channels))))))
+
+(defun add-audio-file (recording pathname &key at epoch end duration loop)
+  "Put a WAV file on RECORDING's clock, optionally ending it (file header)."
   (check-type recording recording)
   (check-type at (or null real))
   (check-type epoch (or null real))
+  (check-type end (or null real))
+  (check-type duration (or null real))
   (when (and at epoch)
     (error 'recording-error :recording recording
                             :message "ADD-AUDIO-FILE takes :AT or :EPOCH, not both"))
+  (when (and end duration)
+    (error 'recording-error :recording recording
+                            :message "ADD-AUDIO-FILE takes :END or :DURATION, not both"))
+  (when (and loop (not (or end duration)))
+    (error 'recording-error :recording recording
+                            :message "ADD-AUDIO-FILE :LOOP needs :END or :DURATION"))
   (let* ((buffer (values (audio-protocol:read-wav pathname)))
+         (seconds (cond (duration (rational duration))
+                        (end (- (rational end) (rational (or epoch at 0))))))
+         (buffer (if seconds (%cut-clip-buffer recording buffer seconds loop) buffer))
          (clip (make-audio-clip :pathname pathname :buffer buffer
                                 :at (if (or at epoch) at 0) :epoch epoch)))
     (%with-recording-lock (recording)

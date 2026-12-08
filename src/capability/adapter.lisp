@@ -38,8 +38,8 @@
 (defmethod navigate ((cap browser-adapter) url &key (wait-until :load) timeout)
   (navigate (%cap-backend cap) url :wait-until wait-until :timeout timeout))
 
-(defmethod screenshot ((cap browser-adapter) &key)
-  (screenshot (%cap-backend cap)))
+(defmethod screenshot ((cap browser-adapter) &rest options &key &allow-other-keys)
+  (apply #'screenshot (%cap-backend cap) options))
 
 (defmethod dom-snapshot ((cap browser-adapter))
   (dom-snapshot (%cap-backend cap)))
@@ -56,8 +56,11 @@
 (defmethod eval-js ((cap browser-adapter) expression)
   (eval-js (%cap-backend cap) expression))
 
-(defmethod print-pdf ((cap browser-adapter) &key)
-  (print-pdf (%cap-backend cap)))
+(defmethod print-pdf ((cap browser-adapter) &rest options &key &allow-other-keys)
+  (apply #'print-pdf (%cap-backend cap) options))
+
+(defmethod set-input-files ((cap browser-adapter) selector paths)
+  (set-input-files (%cap-backend cap) selector paths))
 
 (defmethod connect-browser ((cap browser-adapter) &key url ws-url)
   (connect-browser (%cap-backend cap) :url url :ws-url ws-url))

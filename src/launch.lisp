@@ -9,6 +9,9 @@
 ;;; the profile, opens the browser websocket and attaches (flatten) to a page
 ;;; target: one socket, page commands carry the sessionId. CLOSE-BROWSER sends
 ;;; Browser.close, stops the process tree and deletes the temporary files.
+;;; A launched browser still open when the image exits (or dumps itself) is
+;;; stopped and its files deleted by an exit hook (#7). A Lisp that dies
+;;; without running exit hooks (SIGKILL) still leaves it behind.
 
 (defparameter *browser-executable-candidates*
   '("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -286,6 +289,7 @@
                      (error 'browser-error
                             :cause c
                             :message (format nil "cannot start ~a: ~a" exe c)))))
+           (%register-launched backend)
            (%connect-backend backend
                              (%devtools-ws-url profile (chrome-browser-process backend)
                                                timeout log)
@@ -296,27 +300,72 @@
         (%stop-browser-process backend)
         (%remove-run-directory backend)))))
 
-(defun %stop-browser-process (backend)
-  "Wait a moment for the browser to exit, then stop its whole process group."
+(defvar *launched-browsers* '()
+  "CHROME-BROWSER-BACKENDs LAUNCH-BROWSER started and CLOSE-BROWSER has not
+   stopped yet: %CLOSE-LAUNCHED-BROWSERS stops them at image exit.")
+
+(defvar *launched-browsers-lock* (bt2:make-lock :name "browser-protocol launched"))
+
+(defun %register-launched (backend)
+  (bt2:with-lock-held (*launched-browsers-lock*)
+    (pushnew backend *launched-browsers*)))
+
+(defun %unregister-launched (backend)
+  (bt2:with-lock-held (*launched-browsers-lock*)
+    (setf *launched-browsers* (remove backend *launched-browsers*))))
+
+(defun %close-launched-browsers ()
+  "Exit / image-dump hook: stop every launched browser still running (its
+   whole process group, no Browser.close) and delete its temporary files."
+  (let ((backends (bt2:with-lock-held (*launched-browsers-lock*)
+                    (shiftf *launched-browsers* '()))))
+    (dolist (backend backends)
+      (ignore-errors (%stop-browser-process backend :grace 0))
+      (ignore-errors (%remove-run-directory backend)))))
+
+;;; SBCL runs *EXIT-HOOKS* on EXIT / UIOP:QUIT and at the end of a
+;;; --non-interactive script, CCL its cleanup functions on QUIT.
+#+sbcl (pushnew '%close-launched-browsers sb-ext:*exit-hooks*)
+#+ccl (pushnew '%close-launched-browsers ccl::*lisp-cleanup-functions*)
+;;; A process handle does not survive SAVE-LISP-AND-DIE.
+(uiop:register-image-dump-hook '%close-launched-browsers)
+
+(defun %stop-browser-process (backend &key (grace 5))
+  "Wait up to GRACE seconds for the browser to exit, then stop its whole
+   process group."
   (let ((process (chrome-browser-process backend)))
+    (%unregister-launched backend)
     (when process
       (setf (chrome-browser-process backend) nil)
-      (handler-case (stack-process:wait process :timeout 5)
-        (stack-process:process-error () nil))
+      (when (plusp grace)
+        (handler-case (stack-process:wait process :timeout grace)
+          (stack-process:process-error () nil)))
       ;; Renderer / GPU helpers share the group, also after the parent exited.
       (handler-case (stack-process:kill process :tree t :force t)
         (stack-process:process-error () nil))
       (handler-case (stack-process:wait process :timeout 5)
         (stack-process:process-error () nil)))))
 
+(defparameter *run-directory-removal-patience* 10
+  "Seconds %REMOVE-RUN-DIRECTORY keeps retrying on Windows (#14).")
+
 (defun %remove-run-directory (backend)
+  "Delete BACKEND's temporary directory. On Windows a file the browser's
+   processes held may stay locked for a moment after they were stopped
+   (the profile's leveldb LOCK): retry for up to
+   *RUN-DIRECTORY-REMOVAL-PATIENCE* seconds. Still failing: a warning."
   (let ((dir (%chrome-run-directory backend)))
     (when dir
       (setf (%chrome-run-directory backend) nil)
-      (handler-case
-          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)
-        (file-error (c)
-          (warn "browser-protocol: could not remove ~a: ~a" dir c))))))
+      (let ((deadline (%deadline *run-directory-removal-patience*)))
+        (loop
+          (handler-case
+              (return (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))
+            (file-error (c)
+              (let ((left (%seconds-left deadline)))
+                (if (and (uiop:os-windows-p) (plusp left))
+                    (sleep 0.25)
+                    (return (warn "browser-protocol: could not remove ~a: ~a" dir c)))))))))))
 
 (defmethod close-browser ((backend chrome-browser-backend))
   (unwind-protect

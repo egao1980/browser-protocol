@@ -89,6 +89,9 @@
             *CDP-EVENT-BUFFER-LIMIT*). Replaced, never modified in place.")
    (handlers :initform (make-hash-table :test 'equal) :accessor %cdp-handlers
              :documentation "Event method → list of ON-CDP-EVENT handlers.")
+   (consumers :initform (make-hash-table :test 'equal) :accessor %cdp-consumers
+              :documentation "Event method → list of (handler . consume) for
+               the handlers given with :CONSUME: their events skip the buffer.")
    (page-enabled-p :initform nil :accessor %cdp-page-enabled-p)
    (documents :initform '() :accessor %cdp-documents
               :documentation "The main frame's documents, newest first (at
@@ -242,19 +245,33 @@
           (when (member name '("DOMContentLoaded" "load") :test #'equal)
             (fired name (%jget params "loaderId")))))))))
 
-(defun %cdp-file (backend message)
+(defun %cdp-consumed-p (backend message)
+  "True when an ON-CDP-EVENT handler given with :CONSUME takes MESSAGE (an
+   event): T, or a predicate true of its params. Predicates run with no
+   lock held."
+  (let ((consumers (bt2:with-lock-held ((%cdp-lock backend))
+                     (gethash (cdp-message-method message) (%cdp-consumers backend)))))
+    (and consumers
+         (let ((params (or (cdp-message-params message) (%ht))))
+           (some (lambda (entry)
+                   (let ((consume (cdr entry)))
+                     (or (eq consume t) (funcall consume params))))
+                 consumers)))))
+
+(defun %cdp-file (backend message &optional consumed)
   "With BACKEND's lock held: keep MESSAGE for whoever waits for it. An event
-   goes to the end of the buffer and to the main frame's documents
-   (%CDP-TRACK-DOCUMENT) (→ T: dispatch it once the lock is free). A reply
-   goes to its command when one waits for that id; else it answers a
-   command given up on and is dropped."
+   goes to the end of the buffer, unless CONSUMED (%CDP-CONSUMED-P), and to
+   the main frame's documents (%CDP-TRACK-DOCUMENT) (→ T: dispatch it once
+   the lock is free). A reply goes to its command when one waits for that
+   id; else it answers a command given up on and is dropped."
   (incf (%cdp-generation backend))
   (cond
    ((cdp-message-method message)
-    (let* ((events (append (%cdp-events backend) (list message)))
-           (excess (- (length events) *cdp-event-buffer-limit*)))
-      (setf (%cdp-events backend)
-            (if (plusp excess) (nthcdr excess events) events)))
+    (unless consumed
+      (let* ((events (append (%cdp-events backend) (list message)))
+             (excess (- (length events) *cdp-event-buffer-limit*)))
+        (setf (%cdp-events backend)
+              (if (plusp excess) (nthcdr excess events) events))))
     (when (%cdp-own-session-p backend message)
       (%cdp-track-document backend message))
     t)
@@ -300,16 +317,19 @@
                    :message (format nil "nothing for ~a within ~as" what limit)))
           (when read
             (let ((message nil)
+                  (consumed nil)
                   (dispatch nil))
               (unwind-protect
                   (progn
                     (%cdp-ensure-io backend)
-                    (setf message (%cdp-receive backend deadline limit what)))
+                    (setf message (%cdp-receive backend deadline limit what))
+                    (when (cdp-message-method message)
+                      (setf consumed (%cdp-consumed-p backend message))))
                 (bt2:with-lock-held (lock)
                   (when claimed
                     (setf (%cdp-reader backend) nil))
                   (when message
-                    (setf dispatch (%cdp-file backend message)))
+                    (setf dispatch (%cdp-file backend message consumed)))
                   (incf (%cdp-generation backend))
                   (bt2:condition-broadcast (%cdp-filed backend))))
               (when dispatch
@@ -361,26 +381,60 @@
   "CDP-CALL on the browser target: no sessionId."
   (%cdp-command backend method params nil timeout))
 
-(defun on-cdp-event (backend method handler)
+(defun on-cdp-event (backend method handler &key consume)
   "Call HANDLER with the params (hash-table) of every METHOD event BACKEND
-   reads. Events are read while a command waits for its reply or
-   WAIT-FOR-CDP-EVENT waits; HANDLER runs on the thread that read the event,
-   with no lock held, so it may send commands (CDP-CALL) itself: their
-   replies, and events they read, still reach the commands and waits they
-   belong to. An error from HANDLER propagates from that call. → HANDLER."
+   reads. Events are read while a command waits for its reply,
+   WAIT-FOR-CDP-EVENT waits or PUMP-CDP-EVENTS runs. HANDLER runs on the
+   thread that read the event, with that thread's dynamic bindings (a
+   thread of its own sees global values only) and no lock held, so it may
+   send commands (CDP-CALL) itself: their replies, and events they read,
+   still reach the commands and waits they belong to. Two threads that read
+   may run handlers at the same time: shared state needs a lock. An error
+   from HANDLER propagates from that call.
+   CONSUME T keeps METHOD events out of the event buffer (WAIT-FOR-CDP-EVENT
+   never sees them): for a stream of events only HANDLER wants, such as
+   screencast frames. CONSUME may also be a function of the params, true for
+   the events HANDLER takes; it runs with no lock held. → HANDLER."
   (check-type method string)
+  (check-type consume (or boolean function))
   (bt2:with-lock-held ((%cdp-lock backend))
-    (push handler (gethash method (%cdp-handlers backend))))
+    (push handler (gethash method (%cdp-handlers backend)))
+    (when consume
+      (push (cons handler consume) (gethash method (%cdp-consumers backend)))))
   handler)
 
 (defun off-cdp-event (backend method &optional handler)
   "Remove HANDLER (every handler when NIL) for METHOD events."
   (bt2:with-lock-held ((%cdp-lock backend))
-    (if handler
-        (setf (gethash method (%cdp-handlers backend))
-              (remove handler (gethash method (%cdp-handlers backend))))
-        (remhash method (%cdp-handlers backend))))
+    (cond
+      (handler
+       (setf (gethash method (%cdp-handlers backend))
+             (remove handler (gethash method (%cdp-handlers backend)))
+             (gethash method (%cdp-consumers backend))
+             (remove handler (gethash method (%cdp-consumers backend)) :key #'car)))
+      (t
+       (remhash method (%cdp-handlers backend))
+       (remhash method (%cdp-consumers backend)))))
   nil)
+
+(defun pump-cdp-events (backend &key timeout)
+  "Read BACKEND's transport for TIMEOUT seconds (default (CDP-TIMEOUT
+   BACKEND)), filing and dispatching what arrives like a waiting command
+   does: keeps ON-CDP-EVENT handlers running while the caller has no command
+   to send. Call it in a loop from a thread of its own for a steady reader.
+   → NIL once TIMEOUT passed. BROWSER-DISCONNECTED when the transport
+   closes; errors from handlers propagate."
+  (let* ((limit (or timeout (cdp-timeout backend)))
+         (deadline (%deadline limit)))
+    (handler-bind
+        ((browser-timeout
+           (lambda (c)
+             (declare (ignore c))
+             ;; Our own deadline: done. A handler's command timing out is its error.
+             (let ((left (%seconds-left deadline)))
+               (when (and left (<= left 0))
+                 (return-from pump-cdp-events nil))))))
+      (%cdp-await backend (constantly nil) deadline limit "pump-cdp-events"))))
 
 (defun %event-matches-p (backend message method test)
   (and (equal method (cdp-message-method message))
@@ -481,7 +535,8 @@
    value (%REMOTE-OBJECT-VALUE). A JavaScript exception signals
    BROWSER-ERROR with its text (Playwright's evaluate raises too)."
   (let* ((reply (cdp-call backend "Runtime.evaluate"
-                          (%ht "expression" expression "returnByValue" t)))
+                          (%ht "expression" expression "returnByValue" t
+                               "awaitPromise" t)))
          (details (%jget reply "exceptionDetails")))
     (when details
       (error 'browser-error
@@ -584,9 +639,48 @@
 (defmethod dom-snapshot ((backend cdp-browser-backend))
   (%evaluate backend "document.documentElement.outerHTML"))
 
-(defmethod screenshot ((backend cdp-browser-backend) &key)
-  (let ((result (cdp-call backend "Page.captureScreenshot" (%ht))))
-    (%octets-from-b64 (%jget result "data"))))
+(defun %clip-params (clip)
+  "A Page.captureScreenshot clip from CLIP (plist or hash-table, CSS pixels)."
+  (let ((h (%as-json-object clip)))
+    (unless (and (hash-table-p h)
+                 (every (lambda (k) (realp (gethash k h))) '("x" "y" "width" "height")))
+      (error 'browser-error
+             :method "Page.captureScreenshot"
+             :message (format nil "clip ~s: want :x :y :width :height (numbers)" clip)))
+    (unless (gethash "scale" h)
+      (setf (gethash "scale" h) 1))
+    h))
+
+(defun %js-element-box (selector)
+  (format nil "(function(){var e=document.querySelector(~a); if(!e) throw new Error('no element for '+~:*~a); var r=e.getBoundingClientRect(); return {x:r.left+window.scrollX, y:r.top+window.scrollY, width:r.width, height:r.height};})()"
+          (%js-string selector)))
+
+(defun %page-size-clip (backend)
+  "The whole page's clip: Page.getLayoutMetrics' content size."
+  (let* ((metrics (cdp-call backend "Page.getLayoutMetrics"))
+         (size (or (%jget metrics "cssContentSize") (%jget metrics "contentSize"))))
+    (%ht "x" 0 "y" 0
+         "width" (%jget size "width") "height" (%jget size "height")
+         "scale" 1)))
+
+(defmethod screenshot ((backend cdp-browser-backend) &key full-page clip selector format quality)
+  (let ((params (%ht)))
+    (when format
+      (unless (member format '(:png :jpeg :webp))
+        (error 'browser-error :method "Page.captureScreenshot"
+                              :message (format nil "format ~s: want :png, :jpeg or :webp" format)))
+      (setf (gethash "format" params) (string-downcase (symbol-name format))))
+    (when quality
+      (check-type quality (integer 0 100))
+      (setf (gethash "quality" params) quality))
+    (let ((region (cond
+                    (selector (%clip-params (%evaluate backend (%js-element-box selector))))
+                    (clip (%clip-params clip))
+                    (full-page (%page-size-clip backend)))))
+      (when region
+        (setf (gethash "clip" params) region
+              (gethash "captureBeyondViewport" params) t)))
+    (%octets-from-b64 (%jget (cdp-call backend "Page.captureScreenshot" params) "data"))))
 
 (defmethod click ((backend cdp-browser-backend) &key selector x y)
   (cond
@@ -617,9 +711,73 @@
   ;; false → NIL, undefined → NIL, null → :NULL; a JS exception signals.
   (%evaluate backend expression))
 
-(defmethod print-pdf ((backend cdp-browser-backend) &key)
-  (let ((result (cdp-call backend "Page.printToPDF" (%ht))))
+(defparameter +pdf-page-sizes+
+  '((:letter 8.5 11) (:legal 8.5 14) (:tabloid 11 17)
+    (:a3 11.69 16.54) (:a4 8.27 11.69) (:a5 5.83 8.27))
+  "PRINT-PDF :page-size → (width height) in inches.")
+
+(defun %print-pdf-params (&key landscape display-header-footer print-background scale
+                            paper-width paper-height page-size margins
+                            prefer-css-page-size page-ranges
+                            header-template footer-template)
+  "Page.printToPDF params for PRINT-PDF's options: only the ones given."
+  (let ((size (and page-size
+                   (or (cdr (assoc page-size +pdf-page-sizes+))
+                       (error 'browser-error
+                              :method "Page.printToPDF"
+                              :message (format nil "page-size ~s: want one of ~{~s~^ ~}"
+                                               page-size (mapcar #'car +pdf-page-sizes+))))))
+        (margins (cond
+                   ((null margins) nil)
+                   ((realp margins) (list margins margins margins margins))
+                   ((and (listp margins) (= 4 (length margins)) (every #'realp margins))
+                    margins)
+                   (t (error 'browser-error
+                             :method "Page.printToPDF"
+                             :message (format nil "margins ~s: want inches, or (top right bottom left)"
+                                              margins))))))
+    (%ht "landscape" landscape
+         "displayHeaderFooter" display-header-footer
+         "printBackground" print-background
+         "scale" scale
+         "paperWidth" (or paper-width (first size))
+         "paperHeight" (or paper-height (second size))
+         "marginTop" (first margins)
+         "marginRight" (second margins)
+         "marginBottom" (third margins)
+         "marginLeft" (fourth margins)
+         "preferCSSPageSize" prefer-css-page-size
+         "pageRanges" page-ranges
+         "headerTemplate" header-template
+         "footerTemplate" footer-template)))
+
+(defmethod print-pdf ((backend cdp-browser-backend) &rest options &key &allow-other-keys)
+  (let ((result (cdp-call backend "Page.printToPDF" (apply #'%print-pdf-params options))))
     (%octets-from-b64 (%jget result "data"))))
+
+(defmethod set-input-files ((backend cdp-browser-backend) selector paths)
+  (let* ((files (map 'vector
+                     (lambda (p) (uiop:native-namestring (merge-pathnames p (uiop:getcwd))))
+                     (if (listp paths) paths (list paths))))
+         (root (%jget (%jget (cdp-call backend "DOM.getDocument" (%ht "depth" 0)) "root")
+                      "nodeId"))
+         (node (%jget (cdp-call backend "DOM.querySelector"
+                                (%ht "nodeId" root "selector" selector))
+                      "nodeId")))
+    (unless (and (integerp node) (plusp node))
+      (error 'browser-error
+             :method "DOM.querySelector"
+             :message (format nil "no element for ~a" selector)))
+    (if (plusp (length files))
+        (cdp-call backend "DOM.setFileInputFiles" (%ht "nodeId" node "files" files))
+        ;; Chrome ignores an empty list: clear from the page, with the events
+        ;; a user's clearing fires.
+        (%evaluate backend (%js-clear-files selector)))
+    paths))
+
+(defun %js-clear-files (selector)
+  (format nil "(function(){var e=document.querySelector(~a); e.value=''; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return true;})()"
+          (%js-string selector)))
 
 (defmethod connect-browser ((backend cdp-browser-backend) &key url ws-url)
   (when ws-url (setf (cdp-ws-url backend) ws-url))

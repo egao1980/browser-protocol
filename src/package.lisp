@@ -27,6 +27,7 @@
            #:scroll
            #:eval-js
            #:print-pdf
+           #:set-input-files
            #:connect-browser
            #:close-browser
            #:list-targets
@@ -61,6 +62,7 @@
            #:on-cdp-event
            #:off-cdp-event
            #:wait-for-cdp-event
+           #:pump-cdp-events
            #:*cdp-receive-timeout*
            #:*cdp-event-buffer-limit*
 
@@ -85,6 +87,9 @@
            #:mock-browser-dom
            #:mock-browser-screenshot
            #:mock-browser-pdf
+           #:mock-browser-screenshot-options
+           #:mock-browser-pdf-options
+           #:mock-browser-input-files
            #:mock-browser-clicks
            #:mock-browser-typed
            #:mock-browser-scrolls

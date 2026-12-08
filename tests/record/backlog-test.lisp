@@ -1,0 +1,103 @@
+(in-package #:browser-protocol/record/tests)
+
+;;; #18 pause / resume, #17 the reader thread's bindings, #19 clip ends, #11
+;;; consuming handlers. Fake CDP peer (support.lisp).
+
+(defvar *seen-on-reader* nil)
+
+(deftest pause-and-resume-recording
+  (with-fake-recording (r peer :audio nil :max-width 640 :quality 55)
+    (peer-push peer (frame-event 1000d0 +jpeg-a+ :session-id 1))
+    (ok (%frames-arrived r 1))
+    (ok (not (rec:recording-paused-p r)))
+    (rec:pause-recording r)
+    (ok (rec:recording-paused-p r))
+    (ok (rec:recording-active-p r) "a paused recording is still active")
+    (ok (= 1 (length (peer-sent peer "Page.stopScreencast"))))
+    (rec:pause-recording r)
+    (ok (= 1 (length (peer-sent peer "Page.stopScreencast"))) "pausing twice sends nothing")
+    ;; A frame still in flight while paused: acked, not kept.
+    (peer-push peer (frame-event 1001d0 +jpeg-b+ :session-id 2))
+    (ok (%wait-until (lambda () (= 2 (length (peer-sent peer "Page.screencastFrameAck"))))))
+    (ok (= 1 (length (rec:recording-frames r))) "the paused frame was dropped")
+    (rec:resume-recording r)
+    (ok (not (rec:recording-paused-p r)))
+    (let ((starts (peer-sent peer "Page.startScreencast")))
+      (ok (= 2 (length starts)))
+      (ok (eql 640 (%param (second starts) "maxWidth")) "resumed with the recording's parameters")
+      (ok (eql 55 (%param (second starts) "quality"))))
+    (rec:resume-recording r)
+    (ok (= 2 (length (peer-sent peer "Page.startScreencast"))) "resuming twice sends nothing")
+    (peer-push peer (frame-event 1002d0 +jpeg-b+ :session-id 3))
+    (ok (%frames-arrived r 2))
+    (ok (equal '(1000d0 1002d0) (mapcar #'rec:recording-frame-timestamp (rec:recording-frames r))))))
+
+(deftest with-recording-paused-resumes
+  (with-fake-recording (r peer :audio nil)
+    (rec:with-recording-paused (r)
+      (ok (rec:recording-paused-p r)))
+    (ok (not (rec:recording-paused-p r)))
+    (ok (= 2 (length (peer-sent peer "Page.startScreencast"))))
+    (ok (signals (rec:with-recording-paused (r) (error "boom")) 'simple-error))
+    (ok (not (rec:recording-paused-p r)) "resumed after a non-local exit")
+    (rec:stop-recording r)
+    (ok (signals (rec:pause-recording r) 'rec:recording-stopped))
+    (ok (eq r (handler-bind ((rec:recording-stopped #'continue))
+                (rec:resume-recording r))))))
+
+(deftest reader-thread-takes-initial-bindings
+  (let ((log (list :log)))
+    (with-fake-recording (r peer :audio nil :initial-bindings (list (cons '*seen-on-reader* log)))
+      (let ((b (rec:recording-backend r)))
+        (bp:on-cdp-event b "Page.lifecycleEvent"
+                         (lambda (p)
+                           (declare (ignore p))
+                           (when (consp *seen-on-reader*)
+                             (push (bt2:thread-name (bt2:current-thread)) (cdr *seen-on-reader*)))))
+        (peer-push peer (%event "Page.lifecycleEvent" "name" "load"))
+        (ok (%wait-until (lambda () (cdr log))))
+        (ok (equal '("browser-protocol recording") (cdr log))
+            "the handler ran on the reader thread and saw the binding")))
+    (ok (null *seen-on-reader*) "the global value is untouched")
+    (ok (signals (rec:start-recording (fake-recording-backend) :initial-bindings '(x)) 'type-error))))
+
+(deftest recording-events-skip-the-buffer
+  (with-fake-recording (r peer)
+    (peer-push peer
+               (frame-event 1000d0 +jpeg-a+ :session-id 1)
+               (binding-event (%chunk-payload))
+               (binding-event "{}" :name "someoneElse"))
+    (ok (%frames-arrived r 1))
+    (ok (%wait-until (lambda () (rec:recording-audio-tracks r))))
+    (let ((b (rec:recording-backend r)))
+      (ok (%wait-until (lambda () (%buffered b "Runtime.bindingCalled"))))
+      (ok (null (%buffered b "Page.screencastFrame")))
+      (ok (equal '("someoneElse")
+                 (mapcar (lambda (m) (gethash "name" (gethash "params" m)))
+                         (%buffered b "Runtime.bindingCalled")))
+          "only other bindings' calls stay in the buffer"))))
+
+(defun %clip-frames (clip)
+  (audio:pcm-buffer-frames (rec:audio-clip-buffer clip)))
+
+(deftest add-audio-file-ends-and-loops
+  (with-made-recording (r)
+    (let ((wav (merge-pathnames "c.wav" (rec:recording-directory r))))
+      ;; 1 s of mono at 1000 Hz: frame i holds i/1000.
+      (audio:write-wav (%buffer 1000 1 (loop for i below 1000 collect (/ i 1000.0))) wav)
+      (ok (= 1000 (%clip-frames (rec:add-audio-file r wav))))
+      (ok (= 250 (%clip-frames (rec:add-audio-file r wav :duration 1/4))) ":duration cuts")
+      (ok (= 500 (%clip-frames (rec:add-audio-file r wav :epoch 1000 :end 1000.5)))
+          ":end on the epoch clock")
+      (ok (= 300 (%clip-frames (rec:add-audio-file r wav :at 2 :end 2.3)))
+          ":end on the recording's clock")
+      (ok (= 1000 (%clip-frames (rec:add-audio-file r wav :duration 3))) "no :loop: the file once")
+      (let ((looped (rec:add-audio-file r wav :duration 2.5 :loop t)))
+        (ok (= 2500 (%clip-frames looped)) ":loop repeats up to the end")
+        (let ((samples (audio:pcm-buffer-samples (rec:audio-clip-buffer looped))))
+          (ok (< (abs (- (aref samples 1200) (aref samples 200))) 0.01)
+              "the second pass starts over")))
+      (ok (signals (rec:add-audio-file r wav :duration 1 :end 2) 'rec:recording-error))
+      (ok (signals (rec:add-audio-file r wav :loop t) 'rec:recording-error))
+      (ok (signals (rec:add-audio-file r wav :at 2 :end 1) 'rec:recording-error))
+      (ok (= 6 (length (rec:recording-audio-clips r))) "failed calls add nothing"))))

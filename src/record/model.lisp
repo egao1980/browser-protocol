@@ -49,7 +49,8 @@
 ;;;; fills tracks.
 ;;;;
 ;;;; AUDIO-CLIP (structure, read-only slots), an external WAV file in the mix:
-;;;; PATHNAME, BUFFER (the PCM-BUFFER READ-WAV gave), AT (seconds on the
+;;;; PATHNAME, BUFFER (the PCM-BUFFER READ-WAV gave, cut or looped to the
+;;;; clip's end when ADD-AUDIO-FILE got one), AT (seconds on the
 ;;;; recording's clock, a real, or NIL) and EPOCH (seconds since 1970 on the
 ;;;; browser's clock, or NIL). Exactly one of AT and EPOCH is non-NIL.
 ;;;;
@@ -60,6 +61,7 @@
 ;;;;                          frames, and what WRITE-VIDEO writes next to them.
 ;;;;   RECORDING-AUDIO-P      true when page audio is captured.
 ;;;;   RECORDING-ACTIVE-P     true from START-RECORDING until STOP-RECORDING.
+;;;;   RECORDING-PAUSED-P     true while active and paused (PAUSE-RECORDING).
 ;;;;   RECORDING-FRAMES       the frames, in arrival order.
 ;;;;   RECORDING-AUDIO-TRACKS the page-audio tracks, in the order they started.
 ;;;;   RECORDING-AUDIO-CLIPS  the external clips, in the order they were added.
@@ -167,6 +169,8 @@
    (quality :initarg :quality :initform 80 :reader %recording-quality)
    (state :initarg :state :initform :stopped :accessor %recording-state
           :documentation ":RECORDING or :STOPPED.")
+   (paused-p :initform nil :accessor %recording-paused-p
+             :documentation "True between PAUSE-RECORDING and RESUME-RECORDING.")
    (frames :initarg :frames :initform '() :accessor %recording-frames
            :documentation "Newest first.")
    (frame-count :initform 0 :accessor %recording-frame-count
@@ -201,6 +205,12 @@
   "True from START-RECORDING until STOP-RECORDING."
   (%with-recording-lock (recording)
     (eq (%recording-state recording) :recording)))
+
+(defun recording-paused-p (recording)
+  "True while RECORDING is active and paused (PAUSE-RECORDING)."
+  (%with-recording-lock (recording)
+    (and (eq (%recording-state recording) :recording)
+         (%recording-paused-p recording))))
 
 (defun recording-frames (recording)
   "RECORDING's frames, in arrival order (a fresh list)."
