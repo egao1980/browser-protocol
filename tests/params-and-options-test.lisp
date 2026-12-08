@@ -138,7 +138,9 @@
     (browser-protocol:set-input-files b "input[type=file]" "/tmp/x.txt")
     (let ((p (%params-of (funcall sent) "DOM.setFileInputFiles")))
       (ok (eql 7 (gethash "nodeId" p)))
-      (ok (equalp #("/tmp/x.txt") (gethash "files" p))))
+      ;; Absolute native names (a drive letter on Windows).
+      (ok (equalp (vector (uiop:native-namestring (merge-pathnames "/tmp/x.txt" (uiop:getcwd))))
+                  (gethash "files" p))))
     (ok (signals (browser-protocol:set-input-files b "#missing" '())
                  'browser-protocol:browser-error)
         "no element: BROWSER-ERROR")))
