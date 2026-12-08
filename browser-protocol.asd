@@ -1,5 +1,5 @@
 (defsystem "browser-protocol"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
   :author "egao1980"
   :license "MIT"
@@ -21,7 +21,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/launch"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Launch / connect Chrome, Chromium or Edge over CDP (ws-protocol + process-protocol)"
   :author "egao1980"
   :license "MIT"
@@ -32,7 +32,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/capability"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "capability-protocol :world adapter over browser-protocol"
   :author "egao1980"
   :license "MIT"
@@ -43,7 +43,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/record"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Record what a browser page shows and plays into one MP4: CDP screencast frames at a constant frame rate, the page's Web Audio through an injected tap (strict CSP pages included), external WAV clips, mixed with audio-protocol and muxed (H.264 + AAC) by ffmpeg through process-protocol"
   :author "egao1980"
   :license "MIT"
@@ -88,6 +88,7 @@
                (:file "tap-test")
                (:file "ffmpeg-test")
                (:file "recording-test")
+               (:file "backlog-test")
                (:file "live-test")
                (:static-file "fixtures/tone.html")
                (:static-file "fixtures/tone.css")
@@ -126,7 +127,9 @@
                (:file "cdp-concurrency-test")
                ;; Prosecution round 2: navigate takes the last page's load event.
                (:file "navigate-stale-load-test")
-               (:file "navigate-documents-test"))
+               (:file "navigate-documents-test")
+               ;; Backlog: #5 #6 #8 #9 #11.
+               (:file "params-and-options-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

@@ -17,6 +17,12 @@
    (screenshot :initarg :screenshot :accessor mock-browser-screenshot
                :initform +png-magic+)
    (pdf :initarg :pdf :accessor mock-browser-pdf :initform +pdf-magic+)
+   (screenshot-options :initform nil :accessor mock-browser-screenshot-options
+                       :documentation "The options of each SCREENSHOT call, oldest first.")
+   (pdf-options :initform nil :accessor mock-browser-pdf-options
+                :documentation "The options of each PRINT-PDF call, oldest first.")
+   (input-files :initform nil :accessor mock-browser-input-files
+                :documentation "(selector . paths) of each SET-INPUT-FILES call, oldest first.")
    (clicks :initarg :clicks :accessor mock-browser-clicks :initform nil)
    (typed :initarg :typed :accessor mock-browser-typed :initform nil)
    (scrolls :initarg :scrolls :accessor mock-browser-scrolls :initform nil)
@@ -78,8 +84,10 @@
   (%maybe-fail backend)
   (mock-browser-dom backend))
 
-(defmethod screenshot ((backend mock-browser-backend) &key)
+(defmethod screenshot ((backend mock-browser-backend) &rest options &key &allow-other-keys)
   (%maybe-fail backend)
+  (setf (mock-browser-screenshot-options backend)
+        (append (mock-browser-screenshot-options backend) (list options)))
   (let ((octets (mock-browser-screenshot backend)))
     (if (and (vectorp octets) (not (stringp octets)))
         (%usb8 octets)
@@ -114,12 +122,20 @@
       (funcall (mock-browser-eval-fn backend) backend expression)
       expression))
 
-(defmethod print-pdf ((backend mock-browser-backend) &key)
+(defmethod print-pdf ((backend mock-browser-backend) &rest options &key &allow-other-keys)
   (%maybe-fail backend)
+  (setf (mock-browser-pdf-options backend)
+        (append (mock-browser-pdf-options backend) (list options)))
   (let ((octets (mock-browser-pdf backend)))
     (if (and (vectorp octets) (not (stringp octets)))
         (%usb8 octets)
         (%usb8 +pdf-magic+))))
+
+(defmethod set-input-files ((backend mock-browser-backend) selector paths)
+  (%maybe-fail backend)
+  (setf (mock-browser-input-files backend)
+        (append (mock-browser-input-files backend) (list (cons selector paths))))
+  paths)
 
 (defmethod connect-browser ((backend mock-browser-backend) &key url ws-url)
   (declare (ignore ws-url))
