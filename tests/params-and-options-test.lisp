@@ -268,3 +268,11 @@
              (browser-protocol:set-input-files b "#f" '())
              (ok (eql 0 (browser-protocol:eval-js b "document.getElementById('f').files.length"))))
         (delete-file file)))))
+
+(deftest pump-cdp-events-ends-on-an-early-transport-timeout
+  ;; A transport may give up a little before the deadline (timer rounding):
+  ;; that is still the pump's own read running out, not an error.
+  (let ((b (browser-protocol:make-cdp-browser-backend
+            :send-fn (lambda (cmd) (declare (ignore cmd)))
+            :recv-fn (lambda () (error 'browser-protocol:browser-timeout :message "early")))))
+    (ok (null (browser-protocol:pump-cdp-events b :timeout 5)))))

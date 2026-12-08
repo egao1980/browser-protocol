@@ -193,6 +193,10 @@
   (let ((session (%jget message "sessionId")))
     (or (null session) (equal session (cdp-session-id backend)))))
 
+(defvar *%cdp-in-handler* nil
+  "True while an ON-CDP-EVENT handler runs (PUMP-CDP-EVENTS tells its own
+   read timing out from a handler's command timing out).")
+
 (defun %cdp-dispatch (backend message)
   "Call the ON-CDP-EVENT handlers of MESSAGE (an event), oldest first, on this
    thread and with no lock held: a handler may send commands and wait."
@@ -200,8 +204,9 @@
                     (reverse (gethash (cdp-message-method message)
                                       (%cdp-handlers backend)))))
         (params (or (cdp-message-params message) (%ht))))
-    (dolist (handler handlers)
-      (funcall handler params))))
+    (let ((*%cdp-in-handler* t))
+      (dolist (handler handlers)
+        (funcall handler params)))))
 
 (defparameter *cdp-document-history* 16
   "Main-frame documents a backend remembers for NAVIGATE, newest first.")
@@ -430,10 +435,10 @@
         ((browser-timeout
            (lambda (c)
              (declare (ignore c))
-             ;; Our own deadline: done. A handler's command timing out is its error.
-             (let ((left (%seconds-left deadline)))
-               (when (and left (<= left 0))
-                 (return-from pump-cdp-events nil))))))
+             ;; Our own read ran out of time: done. A handler's command
+             ;; timing out is the handler's error.
+             (unless *%cdp-in-handler*
+               (return-from pump-cdp-events nil)))))
       (%cdp-await backend (constantly nil) deadline limit "pump-cdp-events"))))
 
 (defun %event-matches-p (backend message method test)
