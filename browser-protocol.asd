@@ -1,7 +1,7 @@
 (defsystem "browser-protocol"
   :version "0.4.0"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   ;; CDP JSON and screenshot / PDF base64 go through the stack protocols (#1).
   ;; bt2 (the stack's concurrency default): replies and events reach their
@@ -23,7 +23,7 @@
 (defsystem "browser-protocol/launch"
   :version "0.4.0"
   :description "Launch / connect Chrome, Chromium or Edge over CDP (ws-protocol + process-protocol)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("browser-protocol" "ws-protocol" "ws-backend-websocket-driver"
                "process-protocol" "process-backend-uiop" "bordeaux-threads")
@@ -34,7 +34,7 @@
 (defsystem "browser-protocol/capability"
   :version "0.4.0"
   :description "capability-protocol :world adapter over browser-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("browser-protocol" "capability-protocol")
   :serial t
@@ -45,7 +45,7 @@
 (defsystem "browser-protocol/record"
   :version "0.4.0"
   :description "Record what a browser page shows and plays into one MP4: CDP screencast frames at a constant frame rate, the page's Web Audio through an injected tap (strict CSP pages included), external WAV clips, mixed with audio-protocol and muxed (H.264 + AAC) by ffmpeg through process-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   ;; BR1. The core keeps its dependencies: audio (mix, resample, WAV) and
   ;; ffmpeg (process-protocol) only come with this system.
