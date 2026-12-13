@@ -268,7 +268,11 @@
                              "--no-first-run"
                              "--no-default-browser-check"
                              "--disable-background-networking"
-                             "--disable-sync")
+                             "--disable-sync"
+                             ;; macOS: no login keychain under a fresh HOME (CI) means a
+                             ;; SecurityAgent dialog nobody answers, and every network
+                             ;; request hangs (#22). Puppeteer and Playwright pass it too.
+                             "--use-mock-keychain")
                        (unless sandbox (list "--no-sandbox"))
                        args
                        (list url)))

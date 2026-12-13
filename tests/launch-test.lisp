@@ -99,6 +99,65 @@
                       (browser-protocol:navigate b "about:blank#x")
                       (browser-protocol:eval-js b "location.href"))))))
 
+;;; The command line itself, with no real browser: a stand-in executable
+;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
+;;; the file shows what Chrome would have been given.
+(deftest launch-browser-passes-use-mock-keychain
+  (if (uiop:os-windows-p)
+      (skip "stand-in executable is a shell script")
+      (let* ((dir (uiop:ensure-directory-pathname
+                   (format nil "~abrowser-protocol-argv-~36r/"
+                           (uiop:native-namestring (uiop:temporary-directory))
+                           (random (expt 36 8)))))
+             (exe (merge-pathnames "fake-chrome" dir))
+             (out (merge-pathnames "argv.txt" dir)))
+        (ensure-directories-exist dir)
+        (unwind-protect
+             (progn
+               (with-open-file (s exe :direction :output :if-exists :supersede)
+                 (format s "#!/bin/sh~%for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '~a'~%"
+                         (uiop:native-namestring out)))
+               (uiop:run-program (list "chmod" "+x" (uiop:native-namestring exe)))
+               (handler-case (progn (browser-protocol:launch-browser
+                                     :executable (uiop:native-namestring exe) :timeout 3)
+                               (ok nil "the stand-in browser cannot connect"))
+                 (browser-protocol:browser-error () (ok t "stand-in browser: browser-error")))
+               (let ((argv (and (probe-file out) (uiop:read-file-lines out))))
+                 (ok (member "--headless=new" argv :test #'string=) (format nil "argv: ~s" argv))
+                 (ok (member "--use-mock-keychain" argv :test #'string=)
+                     "--use-mock-keychain: no login keychain needed (#22)")))
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
+;;; browser-protocol#22: under a HOME with no login keychain (a CI slot's
+;;; fresh HOME), Chrome on macOS blocks on the keychain item "Chrome Safe
+;;; Storage" (a SecurityAgent dialog nobody answers) and every network
+;;; request hangs. LAUNCH-BROWSER passes --use-mock-keychain, as Puppeteer
+;;; and Playwright do, so the network works under any HOME.
+(deftest network-works-under-an-empty-home
+  (if (null (%chrome-executable))
+      (skip "no Chrome/Chromium (set CHROME_PATH)")
+      (let* ((old (stack-process:environment-variable "HOME"))
+             (home (uiop:ensure-directory-pathname
+                    (format nil "~abrowser-protocol-home-~36r/"
+                            (uiop:native-namestring (uiop:temporary-directory))
+                            (random (expt 36 8))))))
+        (ensure-directories-exist home)
+        (unwind-protect
+             (progn
+               (setf (stack-process:environment-variable "HOME")
+                     (string-right-trim "/" (uiop:native-namestring home)))
+               (browser-protocol:with-browser (b :timeout 15)
+                 (handler-case
+                     (progn (browser-protocol:navigate b "http://no-such-host.invalid/")
+                       (ok nil "no error for an unresolvable host"))
+                   (browser-protocol:browser-error (c)
+                     (ok (search "ERR_NAME_NOT_RESOLVED" (princ-to-string c))
+                         (princ-to-string c))))))
+          (if old
+              (setf (stack-process:environment-variable "HOME") old)
+              (stack-process:unset-environment-variable "HOME"))
+          (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore)))))
+
 (deftest connect-cdp-detaches-and-leaves-the-browser-running
   (with-real-browser (b)
     (let ((other (browser-protocol:connect-cdp (browser-protocol:cdp-ws-url b))))
