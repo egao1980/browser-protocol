@@ -201,8 +201,11 @@
 ;;; #7: a launched browser does not outlive the image.
 
 (deftest image-exit-stops-launched-browsers
-  #+sbcl (ok (member 'browser-protocol::%close-launched-browsers sb-ext:*exit-hooks*)
-             "the exit hook is on sb-ext:*exit-hooks*")
+  (progn
+    (ok (stack-process:exit-hooks-supported-p)
+        (format nil "exit hooks are supported on ~a" (lisp-implementation-type)))
+    (ok (member 'browser-protocol::%close-launched-browsers (stack-process:exit-hooks))
+        "the exit hook is in process-protocol's exit hooks"))
   (if (null (%chrome-executable))
       (skip "no Chrome/Chromium (set CHROME_PATH)")
       (let* ((b (browser-protocol:launch-browser))
