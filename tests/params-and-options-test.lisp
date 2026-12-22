@@ -108,12 +108,21 @@
 
 ;;; --- #9 -----------------------------------------------------------------
 
+(defun %layout-reply (content-width content-height &key client-width client-height)
+  (let ((client-width (or client-width content-width))
+        (client-height (or client-height 600)))
+    (%reply (%h "layoutViewport" (%h "clientWidth" client-width "clientHeight" client-height)
+                "cssContentSize" (%h "x" 0 "y" 0 "width" content-width "height" content-height)))))
+
 (deftest screenshot-full-page-and-clip
   (multiple-value-bind (b sent)
       (%scripted-backend
-       (list (%reply (%h "cssContentSize" (%h "x" 0 "y" 0 "width" 800 "height" 3000)))
+       (list (%layout-reply 800 3000)
              (%reply (%h "data" "AQID"))
-             (%reply (%h "data" "AQID"))))
+             (%layout-reply 800 3000)
+             (%layout-reply 800 600)
+             (%reply (%h "data" "AQID"))
+             (%layout-reply 800 600)))
     (ok (equalp #(1 2 3) (browser-protocol:screenshot b :full-page t :format :jpeg :quality 70)))
     (browser-protocol:screenshot b :clip '(:x 10 :y 20 :width 30 :height 40))
     (let* ((shots (remove "Page.captureScreenshot" (funcall sent)
@@ -126,6 +135,29 @@
       (ok (eql 3000 (gethash "height" (gethash "clip" full))))
       (ok (eql 40 (gethash "height" (gethash "clip" clip))))
       (ok (eql 1 (gethash "scale" (gethash "clip" clip)))))))
+
+(deftest screenshot-restores-scrollbar-lost-to-beyond-viewport
+  "#23: a layout viewport that grew (the scrollbar vanished) is laid out again."
+  (multiple-value-bind (b sent)
+      (%scripted-backend
+       (list (%layout-reply 800 600 :client-width 785)
+             (%reply (%h "data" "AQID"))
+             (%layout-reply 800 600)
+             (%reply (%h))
+             (%reply (%h))))
+    (ok (equalp #(1 2 3)
+                (browser-protocol:screenshot b :clip '(:x 0 :y 0 :width 100 :height 100))))
+    (let* ((calls (funcall sent))
+           (override (find "Emulation.setDeviceMetricsOverride" calls
+                           :key #'browser-protocol:cdp-message-method :test #'equal))
+           (clear (find "Emulation.clearDeviceMetricsOverride" calls
+                        :key #'browser-protocol:cdp-message-method :test #'equal))
+           (params (and override (gethash "params" override))))
+      (ok override "a device-metrics change follows the capture")
+      (ok (eql 800 (gethash "width" params)))
+      (ok (eql 599 (gethash "height" params)) "one pixel shorter, then cleared")
+      (ok (eq t (gethash "dontSetVisibleSize" params)))
+      (ok clear "the override is cleared"))))
 
 (deftest set-input-files-builds-dom-commands
   (multiple-value-bind (b sent)

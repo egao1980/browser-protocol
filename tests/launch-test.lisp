@@ -99,6 +99,33 @@
                       (browser-protocol:navigate b "about:blank#x")
                       (browser-protocol:eval-js b "location.href"))))))
 
+(deftest real-browser-screenshot-keeps-layout
+  "#23: a clip / full-page / selector shot leaves the root scrollbar as it was."
+  (with-real-browser (b)
+    (browser-protocol:navigate
+     b "data:text/html,<body style='margin:0'><div id=d style='width:120px;height:50px;background:red'></div><div style='height:1600px'>x</div></body>")
+    (flet ((client-width ()
+             (browser-protocol:eval-js b "document.documentElement.clientWidth"))
+           (scroll-width ()
+             (browser-protocol:eval-js b "document.documentElement.scrollWidth")))
+      (let ((before (client-width))
+            (scroll-before (scroll-width)))
+        (ok (plusp (length (browser-protocol:screenshot b :full-page t)))
+            "full-page screenshot returns octets")
+        (ok (eql before (client-width))
+            (format nil "full-page screenshot keeps clientWidth ~a (was ~a)" (client-width) before))
+        (ok (eql scroll-before (scroll-width))
+            (format nil "full-page screenshot keeps scrollWidth ~a (was ~a)"
+                    (scroll-width) scroll-before)))
+      (let ((before (client-width)))
+        (browser-protocol:screenshot b :clip '(:x 0 :y 0 :width 100 :height 100))
+        (ok (eql before (client-width))
+            (format nil "clip screenshot keeps clientWidth ~a (was ~a)" (client-width) before)))
+      (let ((before (client-width)))
+        (browser-protocol:screenshot b :selector "#d")
+        (ok (eql before (client-width))
+            (format nil "selector screenshot keeps clientWidth ~a (was ~a)" (client-width) before))))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.
