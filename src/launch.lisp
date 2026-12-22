@@ -327,10 +327,9 @@
       (ignore-errors (%stop-browser-process backend :grace 0))
       (ignore-errors (%remove-run-directory backend)))))
 
-;;; SBCL runs *EXIT-HOOKS* on EXIT / UIOP:QUIT and at the end of a
-;;; --non-interactive script, CCL its cleanup functions on QUIT.
-#+sbcl (pushnew '%close-launched-browsers sb-ext:*exit-hooks*)
-#+ccl (pushnew '%close-launched-browsers ccl::*lisp-cleanup-functions*)
+;;; process-protocol's exit hooks cover SBCL, CCL, ECL and ABCL.
+(when (stack-process:exit-hooks-supported-p)
+  (stack-process:add-exit-hook '%close-launched-browsers))
 ;;; A process handle does not survive SAVE-LISP-AND-DIE.
 (uiop:register-image-dump-hook '%close-launched-browsers)
 
