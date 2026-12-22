@@ -1,5 +1,5 @@
 (defsystem "browser-protocol"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,7 +21,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/launch"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "Launch / connect Chrome, Chromium or Edge over CDP (ws-protocol + process-protocol)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/capability"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "capability-protocol :world adapter over browser-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -43,7 +43,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/record"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "Record what a browser page shows and plays into one MP4: CDP screencast frames at a constant frame rate, the page's Web Audio through an injected tap (strict CSP pages included), external WAV clips, mixed with audio-protocol and muxed (H.264 + AAC) by ffmpeg through process-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"

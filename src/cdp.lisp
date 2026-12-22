@@ -660,13 +660,42 @@
   (format nil "(function(){var e=document.querySelector(~a); if(!e) throw new Error('no element for '+~:*~a); var r=e.getBoundingClientRect(); return {x:r.left+window.scrollX, y:r.top+window.scrollY, width:r.width, height:r.height};})()"
           (%js-string selector)))
 
-(defun %page-size-clip (backend)
+(defun %layout-metrics (backend)
+  "Page.getLayoutMetrics: layout viewport, visual viewport and content size."
+  (cdp-call backend "Page.getLayoutMetrics"))
+
+(defun %page-size-clip (backend &optional metrics)
   "The whole page's clip: Page.getLayoutMetrics' content size."
-  (let* ((metrics (cdp-call backend "Page.getLayoutMetrics"))
+  (let* ((metrics (or metrics (%layout-metrics backend)))
          (size (or (%jget metrics "cssContentSize") (%jget metrics "contentSize"))))
     (%ht "x" 0 "y" 0
          "width" (%jget size "width") "height" (%jget size "height")
          "scale" 1)))
+
+(defun %layout-viewport-size (metrics)
+  "The layout viewport's client width and height from layout METRICS."
+  (let ((layout (%jget metrics "layoutViewport")))
+    (values (%jget layout "clientWidth") (%jget layout "clientHeight"))))
+
+(defun %restore-lost-scrollbars (backend before after)
+  "Give the root scroller its scrollbar back after captureBeyondViewport (#23).
+Chromium hides scrollbars during a beyond-viewport screenshot, then restores
+the preference without laying the root scroller out again: the viewport keeps
+its scrollbar-less size (clientWidth grows). A one-pixel device-metrics
+change and clear forces the layout."
+  (multiple-value-bind (before-width before-height) (%layout-viewport-size before)
+    (multiple-value-bind (after-width after-height) (%layout-viewport-size after)
+      (when (and before-width before-height after-width after-height
+                 (or (> after-width before-width) (> after-height before-height)))
+        (let* ((width (round after-width))
+               (height (round after-height)))
+          (cdp-call backend "Emulation.setDeviceMetricsOverride"
+                    (list :width width
+                          :height (if (> height 1) (1- height) (1+ height))
+                          :device-scale-factor 1
+                          :mobile nil
+                          :dont-set-visible-size t))
+          (cdp-call backend "Emulation.clearDeviceMetricsOverride"))))))
 
 (defmethod screenshot ((backend cdp-browser-backend) &key full-page clip selector format quality)
   (let ((params (%ht)))
@@ -678,14 +707,19 @@
     (when quality
       (check-type quality (integer 0 100))
       (setf (gethash "quality" params) quality))
-    (let ((region (cond
-                    (selector (%clip-params (%evaluate backend (%js-element-box selector))))
-                    (clip (%clip-params clip))
-                    (full-page (%page-size-clip backend)))))
+    (let* ((metrics (and full-page (%layout-metrics backend)))
+           (region (cond
+                     (selector (%clip-params (%evaluate backend (%js-element-box selector))))
+                     (clip (%clip-params clip))
+                     (full-page (%page-size-clip backend metrics))))
+           (before (when region (or metrics (%layout-metrics backend)))))
       (when region
         (setf (gethash "clip" params) region
-              (gethash "captureBeyondViewport" params) t)))
-    (%octets-from-b64 (%jget (cdp-call backend "Page.captureScreenshot" params) "data"))))
+              (gethash "captureBeyondViewport" params) t))
+      (let ((result (cdp-call backend "Page.captureScreenshot" params)))
+        (when before
+          (%restore-lost-scrollbars backend before (%layout-metrics backend)))
+        (%octets-from-b64 (%jget result "data"))))))
 
 (defmethod click ((backend cdp-browser-backend) &key selector x y)
   (cond
