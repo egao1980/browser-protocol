@@ -79,6 +79,8 @@
    (recv-fn :initarg :recv-fn :accessor cdp-recv-fn :initform nil)
    (next-id :initarg :next-id :accessor cdp-next-id :initform 0)
    (session-id :initarg :session-id :accessor cdp-session-id :initform nil)
+   (device-metrics :initform (make-hash-table :test 'equal) :reader %cdp-device-metrics
+                   :documentation "Session → last successful device override as JSON.")
    (ws-url :initarg :ws-url :accessor cdp-ws-url :initform nil)
    (connected-p :initarg :connected-p :accessor cdp-connected-p :initform nil)
    (targets :initarg :targets :accessor cdp-targets :initform nil)
@@ -493,7 +495,16 @@
    ON-CDP-EVENT handlers and the event buffer. A CDP error reply signals
    BROWSER-ERROR; no reply within (CDP-TIMEOUT BACKEND) seconds signals
    BROWSER-TIMEOUT."
-  (%cdp-command backend method params (cdp-session-id backend) nil))
+  (let* ((session (cdp-session-id backend))
+         ;; Keep a snapshot, including nested options the caller may later reuse.
+         (override (when (equal method "Emulation.setDeviceMetricsOverride")
+                     (%encode-json-string (%as-json-object params)))))
+    (prog1 (%cdp-command backend method params session nil)
+      (when (or override (equal method "Emulation.clearDeviceMetricsOverride"))
+        (bt2:with-lock-held ((%cdp-lock backend))
+          (if override
+              (setf (gethash session (%cdp-device-metrics backend)) override)
+              (remhash session (%cdp-device-metrics backend))))))))
 
 (defun %unserializable-value (text)
   "A RemoteObject's unserializableValue: a BigInt (\"12n\") → the integer,
@@ -682,20 +693,28 @@
 Chromium hides scrollbars during a beyond-viewport screenshot, then restores
 the preference without laying the root scroller out again: the viewport keeps
 its scrollbar-less size (clientWidth grows). A one-pixel device-metrics
-change and clear forces the layout."
+change and restore forces the layout."
   (multiple-value-bind (before-width before-height) (%layout-viewport-size before)
     (multiple-value-bind (after-width after-height) (%layout-viewport-size after)
       (when (and before-width before-height after-width after-height
                  (or (> after-width before-width) (> after-height before-height)))
-        (let* ((width (round after-width))
+        (let* ((session (cdp-session-id backend))
+               (saved (bt2:with-lock-held ((%cdp-lock backend))
+                        (gethash session (%cdp-device-metrics backend))))
                (height (round after-height)))
-          (cdp-call backend "Emulation.setDeviceMetricsOverride"
-                    (list :width width
-                          :height (if (> height 1) (1- height) (1+ height))
-                          :device-scale-factor 1
-                          :mobile nil
-                          :dont-set-visible-size t))
-          (cdp-call backend "Emulation.clearDeviceMetricsOverride"))))))
+          ;; Keep this temporary override out of the caller's session state.
+          (unwind-protect
+               (%cdp-command backend "Emulation.setDeviceMetricsOverride"
+                             (list :width (round after-width)
+                                   :height (if (> height 1) (1- height) (1+ height))
+                                   :device-scale-factor 1 :mobile nil
+                                   :dont-set-visible-size t)
+                             session nil)
+            (if saved
+                (%cdp-command backend "Emulation.setDeviceMetricsOverride"
+                              (%decode-json-string saved) session nil)
+                (%cdp-command backend "Emulation.clearDeviceMetricsOverride"
+                              nil session nil))))))))
 
 (defmethod screenshot ((backend cdp-browser-backend) &key full-page clip selector format quality)
   (let ((params (%ht)))

@@ -159,6 +159,43 @@
       (ok (eq t (gethash "dontSetVisibleSize" params)))
       (ok clear "the override is cleared"))))
 
+(deftest screenshot-preserves-device-metrics
+  "A scrollbar relayout restores the caller's CDP settings, including optional fields."
+  (multiple-value-bind (b sent)
+      (%scripted-backend
+       (list (%reply (%h))
+             (%layout-reply 800 600 :client-width 785)
+             (%reply (%h "data" "AQID"))
+             (%layout-reply 800 600)
+             (%reply (%h))
+             (%reply (%h))))
+    (let ((metrics (%h "width" 800 "height" 600 "deviceScaleFactor" 2
+                       "mobile" t "screenWidth" 1024)))
+      (browser-protocol:cdp-call b "Emulation.setDeviceMetricsOverride" metrics)
+      ;; The request object belongs to the caller and can be reused.
+      (setf (gethash "width" metrics) 320))
+    (browser-protocol:screenshot b :clip '(:x 0 :y 0 :width 100 :height 100))
+    (let ((last (car (last (funcall sent)))))
+      (ok (equal "Emulation.setDeviceMetricsOverride" (browser-protocol:cdp-message-method last)))
+      (ok (equalp (%h "width" 800 "height" 600 "deviceScaleFactor" 2
+                      "mobile" t "screenWidth" 1024)
+                  (gethash "params" last))))))
+
+(deftest screenshot-honors-cleared-device-metrics
+  (multiple-value-bind (b sent)
+      (%scripted-backend
+       (list (%reply (%h)) (%reply (%h))
+             (%layout-reply 800 600 :client-width 785)
+             (%reply (%h "data" "AQID"))
+             (%layout-reply 800 600)
+             (%reply (%h)) (%reply (%h))))
+    (browser-protocol:cdp-call b "Emulation.setDeviceMetricsOverride"
+                               '(:width 800 :height 600 :device-scale-factor 2 :mobile nil))
+    (browser-protocol:cdp-call b "Emulation.clearDeviceMetricsOverride")
+    (browser-protocol:screenshot b :full-page t)
+    (ok (equal "Emulation.clearDeviceMetricsOverride"
+               (browser-protocol:cdp-message-method (car (last (funcall sent))))))))
+
 (deftest set-input-files-builds-dom-commands
   (multiple-value-bind (b sent)
       (%scripted-backend
