@@ -1,5 +1,5 @@
 (defsystem "browser-protocol"
-  :version "0.4.3"
+  :version "0.4.4"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
   :author "Nikolai Matiushev"
   :license "MIT"
