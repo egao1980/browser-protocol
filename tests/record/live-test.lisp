@@ -26,10 +26,9 @@
 (defparameter +mp4-onset-tolerance+ 0.010
   "Seconds: a page tone's onset in the decoded AAC vs the page's heardEpoch.")
 (defparameter +av-lead-tolerance+ 0.010
-  "Seconds the first white video frame may come before the tone's onset.")
+  "Seconds the encoded transition may lead its timing on the page.")
 (defparameter +av-lag-tolerance+ 0.080
-  "Seconds the first white video frame may come after the tone's onset
-   (page reaction, compositor, and a slot of 1/30 s).")
+  "Seconds the encoded transition may lag its timing on the page (compositor and frame sampling).")
 (defparameter +pitch-tolerance+ 2
   "Hz: the measured pitch of a tone vs its frequency.")
 (defparameter +navigation-loss+ 0.1
@@ -628,8 +627,12 @@
                            (ok black "the tone page (black) was recorded")
                            (ok white "the page turned white")
                            (when (and white onset)
-                             (let ((lag (- (/ white 30) onset)))
+                             (let* ((shown (/ (rational (bp:eval-js b "window.tone.shownEpoch")) 1000))
+                                    ;; Compare the encoded A/V gap to the source gap.
+                                    ;; requestAnimationFrame can run late on a busy host.
+                                    (lag (- (/ white 30) onset (- shown heard))))
                                (ok (<= (- +av-lead-tolerance+) lag +av-lag-tolerance+)
-                                   (format nil "first white frame ~,4fs after the tone" (float lag))))))))))
+                                   (format nil "A/V offset error ~,4fs (page delay ~,4fs)"
+                                           (float lag) (float (- shown heard)))))))))))
               (when saved (rec:discard-recording saved))
               (%remove-directory dir)))))))
