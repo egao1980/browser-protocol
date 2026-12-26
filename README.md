@@ -11,7 +11,7 @@ Lispy **CLOS** headless-browser API for [cl-stack](https://github.com/egao1980/c
 
 Chromium conceptually runs *inside* an A9 `compute-protocol` sandbox. A compute backend slot is accepted; podman is **not** required. CDP I/O goes through `send-fn` / `recv-fn` (JSON text, hash-tables or plists), so tests need no browser. `browser-protocol/launch` wires them to a real browser.
 
-JSON goes through [`json-protocol`](https://github.com/egao1980/json-protocol) (default backend `json-backend-jzon`: objects → string-key hash-tables, `false` → `NIL`, `null` → `:null`), screenshot / PDF base64 through [`encoding-protocol`](https://github.com/egao1980/encoding-protocol). Malformed JSON or base64 from the browser is a `browser-error` whose `browser-error-cause` is the stack condition.
+JSON goes through [`json-protocol`](https://github.com/egao1980/json-protocol) (any backend; its built-in one by default: objects → string-key hash-tables, `false` → `NIL`, `null` → `:null`), screenshot / PDF base64 through [`encoding-protocol`](https://github.com/egao1980/encoding-protocol). Malformed JSON or base64 from the browser is a `browser-error` whose `browser-error-cause` is the stack condition.
 
 ## Launch a real browser (0.2.0)
 
