@@ -1,12 +1,12 @@
 (defsystem "browser-protocol"
-  :version "0.4.4"
+  :version "0.4.5"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; CDP JSON and screenshot / PDF base64 go through the stack protocols (#1).
   ;; bt2 (the stack's concurrency default): replies and events reach their
   ;; waiters across threads and handler re-entry (#2).
-  :depends-on ("llm-protocol" "json-protocol" "json-backend-jzon" "encoding-protocol"
+  :depends-on ("llm-protocol" (:version "json-protocol" "0.22.0") "encoding-protocol"
                "bordeaux-threads")
   :properties (:cl-repo
                (:ci (:with ("browser-protocol/capability" "browser-protocol/launch"))))
