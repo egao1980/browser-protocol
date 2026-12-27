@@ -565,8 +565,29 @@
   (format nil "(function(){var e=document.querySelector(~a); if(!e) throw 'no element'; e.click(); return true;})()"
           (%js-string selector)))
 
-(defun %js-type (selector text)
-  (format nil "(function(){var e=document.querySelector(~a); if(!e) throw 'no element'; e.focus(); e.value=(e.value||'')+~a; return true;})()"
+(defun %js-focus-for-text (selector text)
+  "Click and focus the element, the caret behind its text. → true when TEXT is
+   still to be typed: a date, colour or range input takes no typed text, so its
+   value is set here, with the events a person's choice fires."
+  (format nil "(function(selector, text) {
+  const e = document.querySelector(selector);
+  if (!e) throw 'no element';
+  const input = e instanceof HTMLInputElement;
+  const picked = input && ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'].includes(e.type);
+  const typed = e.isContentEditable || e instanceof HTMLTextAreaElement ||
+    (input && ['text', 'search', 'url', 'tel', 'email', 'password', 'number'].includes(e.type));
+  if (!(picked || typed) || e.disabled || e.readOnly) throw 'the element takes no text';
+  e.click();
+  e.focus();
+  if (typed) {
+    getSelection().modify('move', 'forward', 'documentboundary');
+    return true;
+  }
+  e.value = text;
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  return false;
+})(~a, ~a)"
           (%js-string selector) (%js-string text)))
 
 (defun %js-scroll (selector dx dy)
@@ -754,11 +775,11 @@ change and restore forces the layout."
   t)
 
 (defmethod type-text ((backend cdp-browser-backend) text &key selector x y)
-  (when (or selector (and x y))
-    (click backend :selector selector :x x :y y))
-  (if selector
-      (%evaluate backend (%js-type selector text))
-      (cdp-call backend "Input.insertText" (%ht "text" text)))
+  (when (cond
+          (selector (%evaluate backend (%js-focus-for-text selector text)))
+          ((and x y) (click backend :x x :y y))
+          (t t))
+    (cdp-call backend "Input.insertText" (%ht "text" text)))
   text)
 
 (defmethod scroll ((backend cdp-browser-backend) &key selector x y dx dy)

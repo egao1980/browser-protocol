@@ -70,7 +70,8 @@
   (:documentation "Click SELECTOR or coordinates X/Y."))
 
 (defgeneric type-text (backend text &key selector x y)
-  (:documentation "Type TEXT into SELECTOR or at X/Y."))
+  (:documentation "Type TEXT behind the text of the element SELECTOR matches, at
+   X/Y, or into the focused element; the page gets an input event. → TEXT."))
 
 (defgeneric scroll (backend &key selector x y dx dy)
   (:documentation "Scroll SELECTOR or the viewport by DX/DY."))

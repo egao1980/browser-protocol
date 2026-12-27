@@ -179,3 +179,32 @@ for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick'])
     (let ((b (browser-protocol:make-mock-browser-backend)))
       (browser-protocol:click-element b "#go")
       (ok (eql 1 (length (browser-protocol:mock-browser-clicks b)))))))
+
+;;; --- typing (#39) ----------------------------------------------------------
+
+(deftest type-text-fires-input-events
+  (with-real-browser (b)
+    (browser-protocol:navigate
+     b (%html "<input id=i value=ab><textarea id=t>ab
+cd</textarea><div id=d contenteditable>a<b>b</b></div><input id=n type=number value=4>
+<input id=date type=date><input id=ro readonly><button id=button>B</button><script>
+seen = [];
+for (const t of ['input', 'change'])
+  document.addEventListener(t, e => seen.push([t, e.target.id, e.isTrusted].join()));
+</script>"))
+    (flet ((typed (selector text value)
+             (browser-protocol:eval-js b "document.activeElement.blur(), seen = []")
+             (browser-protocol:type-text b text :selector selector)
+             (list (browser-protocol:eval-js b value)
+                   (coerce (browser-protocol:eval-js b "seen") 'list))))
+      (ok (equal '("abhello" ("input,i,true")) (typed "#i" "hello" "i.value"))
+          "behind the text that is there")
+      (ok (equal (list (format nil "ab~%cdx") '("input,t,true")) (typed "#t" "x" "t.value")))
+      (ok (equal '("abc" ("input,d,true")) (typed "#d" "c" "d.textContent")) "contenteditable")
+      (ok (equal '("42" ("input,n,true")) (typed "#n" "2" "n.value")))
+      (ok (equal '("2026-12-27" ("input,date,false" "change,date,false"))
+                 (typed "#date" "2026-12-27" "date.value")))
+      (dolist (selector '("#ro" "#button" "#none"))
+        (ok (signals (browser-protocol:type-text b "x" :selector selector)
+                     'browser-protocol:browser-error)
+            selector)))))
