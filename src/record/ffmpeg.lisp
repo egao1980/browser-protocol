@@ -15,7 +15,7 @@
 ;;;;   (uiop:native-namestring (merge-pathnames (merge-pathnames p)
 ;;;;   (uiop:getcwd))). FPS and SLOTS
 ;;;;   are positive integers (else TYPE-ERROR), written in decimal. Exactly:
-;;;;     -nostdin -hide_banner -loglevel error -xerror -max_error_rate 0 -y
+;;;;     -nostdin -hide_banner -loglevel error -xerror -y
 ;;;;     -f concat -safe 0 -reinit_filter 0 -i <concat-file>
 ;;;;     -i <audio-file> -map 0:v:0 -map 1:a:0          (only with AUDIO-FILE)
 ;;;;     -vf scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p
@@ -24,8 +24,7 @@
 ;;;;     -c:a aac -b:a 128k                             (only with AUDIO-FILE)
 ;;;;     -movflags +faststart <output>
 ;;;;   one string per word. So: a frame ffmpeg cannot decode fails the run
-;;;;   (-xerror; ffmpeg 6.1 still skips a bad JPEG and exits 0 with it, and
-;;;;   fails at the end with -max_error_rate 0); H.264 in
+;;;;   (-xerror; without it ffmpeg skips the frame and exits 0); H.264 in
 ;;;;   yuv420p with limited range; the size of
 ;;;;   the first frame rounded down to even numbers, and frames of another size
 ;;;;   (a viewport change) scaled to it (-reinit_filter 0 with eval=init keeps
@@ -40,7 +39,8 @@
 ;;;;     (stack-process:run (cons program arguments) :output nil :error-output :string)
 ;;;;   with PROGRAM as a native namestring; a PROCESS-PROTOCOL:PROCESS-ERROR
 ;;;;   while starting it is FFMPEG-NOT-FOUND with that CAUSE. Exit code 0: the
-;;;;   standard error is returned. Any other: FFMPEG-ERROR with PROGRAM,
+;;;;   standard error is returned. Any other, or an error of ffmpeg's decoder
+;;;;   that 6.1 and 7.0 exit with 0 after: FFMPEG-ERROR with PROGRAM,
 ;;;;   ARGUMENTS (as given), EXIT-CODE and STDERR-TAIL: the last
 ;;;;   +FFMPEG-STDERR-TAIL-LINES+ lines of the standard error (split at
 ;;;;   #\Newline, a #\Return ending a line dropped, no empty line for a final
@@ -68,7 +68,7 @@
   "The ffmpeg command line WRITE-VIDEO runs, after the program (file header)."
   (check-type fps (integer 1))
   (check-type slots (integer 1))
-  (append (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
+  (append (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
                 "-f" "concat" "-safe" "0" "-reinit_filter" "0"
                 "-i" (%absolute-native concat-file))
           (when audio-file
@@ -104,6 +104,10 @@ for, a native namestring, or NIL."
                                                designator))))
         (values (stack-process:find-program tried) tried))))
 
+;;; ffmpeg 6.1 and 7.0 lose a decoding error under -xerror: they end the video
+;;; at the broken frame and exit with 0. The line on standard error is all there
+;;; is, so %RUN-FFMPEG-ONCE takes it for a failure (exit code 0 in the condition).
+
 (defun %run-ffmpeg-once (arguments program)
   "Run PROGRAM (a designator, or NIL for *FFMPEG-PROGRAM* / FIND-FFMPEG) once:
 its standard error, or FFMPEG-NOT-FOUND / FFMPEG-ERROR."
@@ -119,7 +123,8 @@ its standard error, or FFMPEG-NOT-FOUND / FFMPEG-ERROR."
                    :program found :arguments arguments :cause c
                    :message (format nil "cannot start ~a: ~a" found c))))
       (declare (ignore output))
-      (unless (eql code 0)
+      (unless (and (eql code 0)
+                   (not (search "Error processing packet in decoder" stderr)))
         (error 'ffmpeg-error :program found :arguments arguments :exit-code code
                              :stderr-tail (%stderr-tail stderr)))
       stderr)))

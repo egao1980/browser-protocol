@@ -7,7 +7,7 @@
   (uiop:native-namestring (merge-pathnames (merge-pathnames p) (uiop:getcwd))))
 
 (deftest ffmpeg-arguments-video-only
-  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
+  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
                    "-f" "concat" "-safe" "0" "-reinit_filter" "0" "-i" (%abs "/tmp/r/video.ffconcat")
                    "-vf" "scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p"
                    "-r" "30" "-fps_mode" "cfr" "-frames:v" "91"
@@ -16,7 +16,7 @@
              (rec:ffmpeg-arguments #p"/tmp/r/video.ffconcat" "/tmp/out/page.mp4" :slots 91))))
 
 (deftest ffmpeg-arguments-with-audio
-  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
+  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
                    "-f" "concat" "-safe" "0" "-reinit_filter" "0" "-i" (%abs "/tmp/r/video.ffconcat")
                    "-i" (%abs "/tmp/r/audio.wav") "-map" "0:v:0" "-map" "1:a:0"
                    "-vf" "scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p"
@@ -119,6 +119,15 @@
         (ok (equal (format nil "~{line ~d~^~%~}" (loop for i from 6 to 25 collect i))
                    (rec:ffmpeg-error-stderr-tail c))
             "the last 20 lines, without carriage returns or a trailing empty line")))))
+
+(deftest run-ffmpeg-exit-code-0-with-a-lost-decoding-error
+  ;; ffmpeg 6.1 and 7.0 with a broken frame.
+  (%with-fake-program (fake dir "echo '[vist#0:0/mjpeg @ 0x1] Error processing packet in decoder: Invalid data' >&2")
+    (handler-case (progn (rec:run-ffmpeg '("-y" "out.mp4") :program fake)
+                    (ok nil "no error"))
+      (rec:ffmpeg-error (c)
+        (ok (eql 0 (rec:ffmpeg-error-exit-code c)))
+        (ok (search "Invalid data" (rec:ffmpeg-error-stderr-tail c)))))))
 
 (deftest run-ffmpeg-short-stderr-tail
   (%with-fake-program (fake dir "echo only >&2; exit 1")

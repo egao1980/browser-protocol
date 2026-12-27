@@ -70,7 +70,8 @@
                      (ffmpeg-error-exit-code c)
                      (let ((tail (ffmpeg-error-stderr-tail c)))
                        (and tail (plusp (length tail)) tail)))))
-  (:documentation "ffmpeg exited with a nonzero code (restarts RETRY, USE-VALUE in RUN-FFMPEG)."))
+  (:documentation "ffmpeg exited with a nonzero code, or with 0 after a decoding error
+   (ffmpeg 6.1, 7.0). Restarts RETRY, USE-VALUE in RUN-FFMPEG."))
 
 (define-condition ffmpeg-not-found (ffmpeg-error)
   ()
