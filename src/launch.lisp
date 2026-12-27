@@ -69,15 +69,19 @@
       (setf (%inbox-tail inbox) cell))
     (bt2:condition-notify (%inbox-ready inbox))))
 
-(defun %inbox-close (inbox reason)
+(defun %inbox-close (inbox &key code reason error)
+  "The socket closed. An :ERROR event comes before its :CLOSE: keep both."
   (bt2:with-lock-held ((%inbox-lock inbox))
-    (unless (%inbox-closed inbox)
-      (setf (%inbox-closed inbox) (or reason "closed")))
+    (let ((closed (%inbox-closed inbox)))
+      (setf (%inbox-closed inbox)
+            (list :code (or (getf closed :code) code)
+                  :reason (or (getf closed :reason) reason)
+                  :error (or (getf closed :error) error))))
     (bt2:condition-broadcast (%inbox-ready inbox))))
 
 (defun %inbox-pop (inbox timeout)
-  "→ the next message. BROWSER-TIMEOUT after TIMEOUT seconds (NIL: wait),
-   BROWSER-DISCONNECTED once the socket closed and nothing is left."
+  "→ the next message, or NIL once the socket closed and nothing is left.
+   BROWSER-TIMEOUT after TIMEOUT seconds (NIL: wait)."
   (let ((deadline (%deadline timeout)))
     (bt2:with-lock-held ((%inbox-lock inbox))
       (loop
@@ -88,8 +92,7 @@
               (setf (%inbox-tail inbox) nil))
             (return (car cell))))
         (when (%inbox-closed inbox)
-          (error 'browser-disconnected
-                 :message (format nil "the CDP websocket closed (~a)" (%inbox-closed inbox))))
+          (return nil))
         (let ((left (%seconds-left deadline)))
           (when (and left (<= left 0))
             (error 'browser-timeout
@@ -97,6 +100,9 @@
                    :message (format nil "no CDP message within ~,1fs" timeout)))
           (bt2:condition-wait (%inbox-ready inbox) (%inbox-lock inbox)
                               :timeout (and left (float left 1d0))))))))
+
+(defparameter +chrome-log-name+ "chrome.log"
+  "The browser's output, in the run directory.")
 
 (defclass chrome-browser-backend (cdp-browser-backend)
   ((connection :initform nil :accessor %chrome-connection)
@@ -115,6 +121,50 @@
 (defun chrome-browser-backend-p (object)
   (typep object 'chrome-browser-backend))
 
+(defun %log-tail (backend &key (lines 20) (octets 8192))
+  "The last LINES lines (at most OCTETS octets) of BACKEND's chrome.log, or
+   NIL when there is no log or it is empty."
+  (let ((dir (%chrome-run-directory backend)))
+    (handler-case
+        (with-open-file (in (merge-pathnames +chrome-log-name+ (or dir (return-from %log-tail nil)))
+                            :element-type '(unsigned-byte 8))
+          (let* ((length (file-length in))
+                 (start (max 0 (- length octets)))
+                 (buffer (make-array (- length start) :element-type '(unsigned-byte 8))))
+            (file-position in start)
+            (let* ((end (read-sequence buffer in))
+                   (text (encoding-protocol:decode (subseq buffer 0 end) :replacement #\?))
+                   (all (remove "" (uiop:split-string (remove #\Return text)
+                                                      :separator '(#\Newline))
+                                :test #'string=)))
+              (and all (format nil "~{~a~^~%~}" (last all lines))))))
+      (file-error () nil))))
+
+(defun %process-status (process)
+  "→ :EXITED and the exit code, :RUNNING, or NIL without a PROCESS. The
+   socket of a dying browser closes a moment before its process ends: wait
+   up to half a second for that."
+  (when process
+    (handler-case (stack-process:wait process :timeout 0.5)
+      (stack-process:process-error () nil))
+    (if (stack-process:alive-p process)
+        :running
+        (values :exited (stack-process:exit-code process)))))
+
+(defun %signal-disconnected (backend inbox message &rest initargs)
+  "BROWSER-DISCONNECTED with what is known of why the connection ended."
+  (multiple-value-bind (status exit-code) (%process-status (chrome-browser-process backend))
+    (let ((closed (%inbox-closed inbox)))
+      (apply #'error 'browser-disconnected
+             :url (cdp-ws-url backend)
+             :message (format nil "~a~@[ (~a)~]" message (getf closed :error))
+             :close-code (getf closed :code)
+             :close-reason (getf closed :reason)
+             :process-status status
+             :exit-code exit-code
+             :log-tail (%log-tail backend)
+             (append initargs (list :cause (getf closed :error)))))))
+
 (defun %open-transport (backend ws-url ws-backend)
   (let* ((inbox (%make-inbox))
          (conn (handler-case
@@ -132,22 +182,23 @@
                                     message
                                     (encoding-protocol:decode message)))))
     (ws:on conn :close
-           (lambda (&rest args)
-             (%inbox-close inbox (format nil "~{~a~^ ~}" args))))
+           (lambda (&key code reason &allow-other-keys)
+             (%inbox-close inbox :code code :reason reason)))
     (ws:on conn :error
-           (lambda (&rest args)
-             (%inbox-close inbox (format nil "error~{ ~a~}" args))))
+           (lambda (&optional error &rest more)
+             (declare (ignore more))
+             (%inbox-close inbox :error (or error "websocket error"))))
     (setf (%chrome-connection backend) conn
           (cdp-ws-url backend) ws-url
           (cdp-send-fn backend)
           (lambda (cmd)
             (handler-case (ws:send conn (%encode-json-string cmd))
               (ws-protocol:ws-error (c)
-                (error 'browser-disconnected
-                       :url ws-url :cause c :method (gethash "method" cmd)
-                       :message (format nil "cannot send on ~a: ~a" ws-url c)))))
+                (%signal-disconnected backend inbox (format nil "cannot send: ~a" c)
+                                      :cause c :method (gethash "method" cmd)))))
           (cdp-recv-fn backend)
-          (lambda () (%inbox-pop inbox *cdp-receive-timeout*)))
+          (lambda () (or (%inbox-pop inbox *cdp-receive-timeout*)
+                         (%signal-disconnected backend inbox "the CDP websocket closed"))))
     backend))
 
 (defun %close-transport (backend)
@@ -259,7 +310,7 @@
          (run-dir (%temporary-directory))
          (profile (uiop:ensure-directory-pathname
                    (or user-data-dir (merge-pathnames "profile/" run-dir))))
-         (log (merge-pathnames "chrome.log" run-dir))
+         (log (merge-pathnames +chrome-log-name+ run-dir))
          (port-file (merge-pathnames "DevToolsActivePort" profile))
          (argv (append (list (uiop:native-namestring exe))
                        (when headless (list "--headless=new"))

@@ -120,7 +120,9 @@
                ;; Evidence for #1 (private JSON / base64) and #2 (launch, ids, load).
                (:file "stack-json-test")
                (:file "cdp-session-test")
+               (:file "fake-ws")
                (:file "launch-test")
+               (:file "disconnect-test")
                ;; Defender edge cases: ids, events, navigate wait, JSON errors.
                (:file "cdp-events-test")
                (:file "cdp-reentrancy-test")

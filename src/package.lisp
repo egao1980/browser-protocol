@@ -116,6 +116,11 @@
            #:browser-adapter-backend
            #:make-browser-adapter
            #:make-browser-catalogue
-           #:register-browser-backend))
+           #:register-browser-backend
+           #:browser-error-log-tail
+           #:browser-disconnected-close-code
+           #:browser-disconnected-close-reason
+           #:browser-disconnected-process-status
+           #:browser-disconnected-exit-code))
 
 (in-package #:browser-protocol)

@@ -126,6 +126,8 @@ cl-repo test browser-protocol/record   # live tests skip without Chrome / ffmpeg
 
 Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operations establish `retry` and `use-value`.
 
+`browser-disconnected` says why (0.5.0): `browser-disconnected-process-status` is `:exited` (with `browser-disconnected-exit-code`), `:running` (only the connection ended) or `nil` (not a browser `launch-browser` started); `browser-disconnected-close-code` / `-close-reason` come from the websocket's Close frame; `browser-error-log-tail` has the last lines the browser wrote. The report prints all of it.
+
 `:world` catalogue does not yet intern `:browser` (capability-protocol 0.2.1). The capability subsystem registers an adapter on a live `:world` catalogue when the vocab can be extended, otherwise on a blackboard:
 
 ```lisp
