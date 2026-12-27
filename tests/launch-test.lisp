@@ -168,6 +168,35 @@
                    (%start-stand-in "for a; do case $a in --user-data-dir=*) ls -ld \"${a#*=}/..\";; esac; done"))))
         (ok (uiop:string-prefix-p "drwx------" mode) mode))))
 
+(deftest a-directory-is-no-browser
+  ;; #43: PATH with a directory chromium/ before the program.
+  (let* ((root (uiop:ensure-directory-pathname
+                (merge-pathnames (format nil "browser-path-~36r/" (random (expt 36 10) (make-random-state t)))
+                                 (uiop:temporary-directory))))
+         (exe (if (uiop:os-windows-p) ".exe" ""))
+         (program (merge-pathnames (uiop:parse-native-namestring (format nil "b/chromium~a" exe)) root))
+         (path (uiop:getenv "PATH"))
+         (chrome (uiop:getenv "CHROME_PATH"))
+         (browser-protocol:*browser-executable-candidates* '())
+         (browser-protocol:*browser-executable-names* '("chromium")))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist (merge-pathnames (format nil "a/chromium~a/" exe) root))
+           (ensure-directories-exist program)
+           (setf (uiop:getenv "CHROME_PATH") ""
+                 (uiop:getenv "PATH") (format nil "~a~a~a"
+                                              (uiop:native-namestring (merge-pathnames "a/" root))
+                                              (uiop:inter-directory-separator)
+                                              (uiop:native-namestring (merge-pathnames "b/" root))))
+           (ok (null (browser-protocol:find-browser-executable)))
+           (with-open-file (s program :direction :output) (terpri s))
+           (ok (uiop:pathname-equal program (uiop:parse-native-namestring
+                                             (browser-protocol:find-browser-executable))))
+           (ok (equal '(:chromium) (mapcar #'car (browser-protocol:installed-browsers)))))
+      (setf (uiop:getenv "PATH") path
+            (uiop:getenv "CHROME_PATH") (or chrome ""))
+      (uiop:delete-directory-tree root :validate t))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.

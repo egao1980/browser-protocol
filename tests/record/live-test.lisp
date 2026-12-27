@@ -40,13 +40,11 @@
 (defun %chrome-path () (bp:find-browser-executable))
 
 (defun %tool-path (name env)
-  (let ((value (uiop:getenv env))
-        (exe (if (uiop:os-windows-p) (concatenate 'string name ".exe") name)))
-    (or (and value (plusp (length value)) (probe-file value) (uiop:native-namestring (probe-file value)))
-        (let ((found (bp::%on-path name))) (and found (uiop:native-namestring found)))
-        (find-if #'probe-file (list (format nil "/opt/homebrew/bin/~a" exe)
-                                    (format nil "/usr/local/bin/~a" exe)
-                                    (format nil "/usr/bin/~a" exe))))))
+  (some (lambda (program) (and program (stack-process:find-program program)))
+        (list (uiop:getenv env) name
+              (format nil "/opt/homebrew/bin/~a" name)
+              (format nil "/usr/local/bin/~a" name)
+              (format nil "/usr/bin/~a" name))))
 
 (defun %ffmpeg-path () (%tool-path "ffmpeg" "FFMPEG_PATH"))
 

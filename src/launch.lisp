@@ -28,19 +28,6 @@
     "chrome" "microsoft-edge")
   "Program names FIND-BROWSER-EXECUTABLE looks up on PATH.")
 
-(defun %on-path (name)
-  (let ((file (if (uiop:os-windows-p) (concatenate 'string name ".exe") name)))
-    (loop for dir in (uiop:split-string (or (uiop:getenv "PATH") "")
-                                        :separator (if (uiop:os-windows-p) ";" ":"))
-          for found = (and (plusp (length dir))
-                           (probe-file
-                            (uiop:merge-pathnames*
-                             (uiop:parse-unix-namestring file)
-                             (uiop:ensure-directory-pathname
-                              (uiop:parse-native-namestring dir)))))
-          when found
-            return found)))
-
 (defun %browser-name (program)
   "The browser PROGRAM (a path or a program name) is, or NIL."
   (let ((name (string-downcase (or (pathname-name (uiop:parse-native-namestring program)) ""))))
@@ -56,18 +43,17 @@
    *BROWSER-EXECUTABLE-CANDIDATES*, then *BROWSER-EXECUTABLE-NAMES* on PATH."
   (let ((found '())
         (env (uiop:getenv "CHROME_PATH")))
-    (flet ((add (program file)
-             (when file
-               (let ((native (uiop:native-namestring file)))
-                 (unless (rassoc native found :test #'string=)
-                   (push (cons (%browser-name program) native) found))))))
-      (when (and env (plusp (length env)))
-        (add env (probe-file env)))
-      (dolist (path *browser-executable-candidates*)
-        (add path (probe-file path)))
-      (dolist (name *browser-executable-names*)
-        (add name (%on-path name))))
-    (nreverse found)))
+    (dolist (program (append (and env (list env))
+                             *browser-executable-candidates* *browser-executable-names*))
+      (let ((file (stack-process:find-program program)))
+        (when file
+          (let ((name (%browser-name program))
+                ;; google-chrome is a link to google-chrome-stable: list it once.
+                (truename (truename (uiop:parse-native-namestring file))))
+            (unless (find-if (lambda (other) (and (eq name (first other)) (equal truename (third other))))
+                             found)
+              (push (list name file truename) found))))))
+    (loop for (name file) in (nreverse found) collect (cons name file))))
 
 (defun find-browser-executable (&optional name)
   "The program of the first of INSTALLED-BROWSERS, or of the first with NAME
