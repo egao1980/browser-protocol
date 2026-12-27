@@ -308,13 +308,17 @@
                  (#\% (write-string "%25" s))
                  (t (write-char ch s)))))))
 
+(deffixture live-browser ()
+  (let ((browser (bp:launch-browser :timeout 30
+                                    :args '("--autoplay-policy=no-user-gesture-required"))))
+    (yield browser)
+    (bp:close-browser browser)))
+
 (defmacro with-live-browser ((var) &body body)
   `(if (null (%chrome-path))
        (skip "no Chrome/Chromium (set CHROME_PATH)")
-       (let ((,var (bp:launch-browser :timeout 30
-                                      :args '("--autoplay-policy=no-user-gesture-required"))))
-         (unwind-protect (progn ,@body)
-           (bp:close-browser ,var)))))
+       (with-fixture (,var live-browser)
+         ,@body)))
 
 (defun %evaluate-awaited (backend expression)
   "Runtime.evaluate with awaitPromise (eval-js does not await, browser-protocol#8)."
@@ -459,13 +463,17 @@
 
 ;;; --- ffmpeg: saved frames to MP4 --------------------------------------------
 
+(deffixture mp4-directory ()
+  (let ((dir (%scratch-directory "mp4")))
+    (yield dir)
+    (%remove-directory dir)))
+
 (defmacro with-ffmpeg ((dir) &body body)
   `(if (not (and (%ffmpeg-path) (%ffprobe-path)))
        (skip "no ffmpeg / ffprobe (set FFMPEG_PATH)")
-       (let ((,dir (%scratch-directory "mp4"))
-             (rec:*ffmpeg-program* (%ffmpeg-path)))
-         (unwind-protect (progn ,@body)
-           (%remove-directory ,dir)))))
+       (let ((rec:*ffmpeg-program* (%ffmpeg-path)))
+         (with-fixture (,dir mp4-directory)
+           ,@body))))
 
 (defun %saved-frames (dir)
   "Black and white 101x75 frames and a grey 160x120 one, at 1000, 1000.5 and 1000.75."
