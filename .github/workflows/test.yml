@@ -10,9 +10,11 @@ on:
 jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
-  # BR1: browser-protocol/record has its own test system. Its live tests skip
-  # without Chrome (the Ubuntu ci-base container) or ffmpeg (no runner has it).
+  # BR1: browser-protocol/record has its own test system. BROWSER_CI_FFMPEG:
+  # scripts/ci/pre-test.lisp installs ffmpeg on a GitHub-hosted runner, never on
+  # the self-hosted Mac. The tests that need Chrome skip on Ubuntu (ci-base has none).
   record:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
     with:
       system: browser-protocol/record
+      env: BROWSER_CI_FFMPEG=1

@@ -120,6 +120,15 @@
                    (rec:ffmpeg-error-stderr-tail c))
             "the last 20 lines, without carriage returns or a trailing empty line")))))
 
+(deftest run-ffmpeg-exit-code-0-with-a-lost-decoding-error
+  ;; ffmpeg 6.1 and 7.0 with a broken frame.
+  (%with-fake-program (fake dir "echo '[vist#0:0/mjpeg @ 0x1] Error processing packet in decoder: Invalid data' >&2")
+    (handler-case (progn (rec:run-ffmpeg '("-y" "out.mp4") :program fake)
+                    (ok nil "no error"))
+      (rec:ffmpeg-error (c)
+        (ok (eql 0 (rec:ffmpeg-error-exit-code c)))
+        (ok (search "Invalid data" (rec:ffmpeg-error-stderr-tail c)))))))
+
 (deftest run-ffmpeg-short-stderr-tail
   (%with-fake-program (fake dir "echo only >&2; exit 1")
     (handler-case (progn (rec:run-ffmpeg '() :program fake) (ok nil "no error"))

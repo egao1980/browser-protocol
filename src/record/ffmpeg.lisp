@@ -39,7 +39,8 @@
 ;;;;     (stack-process:run (cons program arguments) :output nil :error-output :string)
 ;;;;   with PROGRAM as a native namestring; a PROCESS-PROTOCOL:PROCESS-ERROR
 ;;;;   while starting it is FFMPEG-NOT-FOUND with that CAUSE. Exit code 0: the
-;;;;   standard error is returned. Any other: FFMPEG-ERROR with PROGRAM,
+;;;;   standard error is returned. Any other, or an error of ffmpeg's decoder
+;;;;   that 6.1 and 7.0 exit with 0 after: FFMPEG-ERROR with PROGRAM,
 ;;;;   ARGUMENTS (as given), EXIT-CODE and STDERR-TAIL: the last
 ;;;;   +FFMPEG-STDERR-TAIL-LINES+ lines of the standard error (split at
 ;;;;   #\Newline, a #\Return ending a line dropped, no empty line for a final
@@ -53,44 +54,11 @@
 
 (in-package #:browser-protocol/record)
 
-(defun %existing-file (pathname)
-  "PATHNAME, as given, when it names an existing file (not a directory); else
-NIL. Symbolic links are followed only to test, never in the result."
-  (and pathname
-       (uiop:file-exists-p pathname)
-       pathname))
-
-(defun %program-name (name)
-  "NAME, with .exe on Windows when it has no type. UIOP parses a name without
-a dot to type :UNSPECIFIC, not NIL, so both mean no type."
-  (if (and (uiop:os-windows-p)
-           (member (pathname-type (uiop:parse-unix-namestring name)) '(nil :unspecific)))
-      (concatenate 'string name ".exe")
-      name))
-
-(defun %on-path (name)
-  "The first existing file NAME in a directory of PATH, in PATH's order, as
-built (the directory merged with NAME); NIL when there is none."
-  (let ((file (uiop:parse-unix-namestring (%program-name name))))
-    (loop for dir in (uiop:split-string (or (uiop:getenv "PATH") "")
-                                        :separator (string (uiop:inter-directory-separator)))
-          for found = (and (plusp (length dir))
-                           (%existing-file
-                            (merge-pathnames file (uiop:ensure-directory-pathname
-                                                   (uiop:parse-native-namestring dir)))))
-          when found
-            return found)))
-
 (defun find-ffmpeg ()
   "The ffmpeg program to run, or NIL (file header)."
-  (let* ((env (uiop:getenv "FFMPEG_PATH"))
-         (found (or (and env (plusp (length env))
-                         (%existing-file (uiop:parse-native-namestring env)))
-                    (%on-path "ffmpeg")
-                    (some (lambda (candidate)
-                            (%existing-file (uiop:parse-native-namestring candidate)))
-                          *ffmpeg-executable-candidates*))))
-    (and found (uiop:native-namestring found))))
+  (let ((env (uiop:getenv "FFMPEG_PATH")))
+    (some (lambda (program) (and program (stack-process:find-program program)))
+          (list* env "ffmpeg" *ffmpeg-executable-candidates*))))
 
 (defun %absolute-native (pathname)
   "PATHNAME made absolute, as a native namestring."
@@ -126,40 +94,40 @@ returns or the empty line a final newline leaves, joined with #\\Newline."
     (format nil "~{~a~^~%~}" (last lines +ffmpeg-stderr-tail-lines+))))
 
 (defun %resolve-program (designator)
-  "(values pathname tried): the program DESIGNATOR (a pathname designator, or
-NIL) names, or NIL when no file; TRIED is what was looked for, a native
-namestring, or NIL."
+  "(values program tried): the program DESIGNATOR (a pathname designator, or
+NIL) names, a native namestring, or NIL when no file; TRIED is what was looked
+for, a native namestring, or NIL."
   (if (null designator)
       (values nil nil)
-      (let* ((pathname (if (stringp designator)
-                           (uiop:parse-native-namestring designator)
-                           (pathname designator)))
-             (tried (uiop:native-namestring pathname)))
-        (values (if (pathname-directory pathname)
-                    (%existing-file pathname)
-                    (%on-path tried))
-                tried))))
+      (let ((tried (uiop:native-namestring (if (stringp designator)
+                                               (uiop:parse-native-namestring designator)
+                                               designator))))
+        (values (stack-process:find-program tried) tried))))
+
+;;; ffmpeg 6.1 and 7.0 lose a decoding error under -xerror: they end the video
+;;; at the broken frame and exit with 0. The line on standard error is all there
+;;; is, so %RUN-FFMPEG-ONCE takes it for a failure (exit code 0 in the condition).
 
 (defun %run-ffmpeg-once (arguments program)
   "Run PROGRAM (a designator, or NIL for *FFMPEG-PROGRAM* / FIND-FFMPEG) once:
 its standard error, or FFMPEG-NOT-FOUND / FFMPEG-ERROR."
-  (multiple-value-bind (pathname tried)
+  (multiple-value-bind (found tried)
       (%resolve-program (or program *ffmpeg-program* (find-ffmpeg)))
-    (unless pathname
+    (unless found
       (error 'ffmpeg-not-found :program tried :arguments arguments))
-    (let ((native (uiop:native-namestring pathname)))
-      (multiple-value-bind (code output stderr)
-          (handler-case (stack-process:run (cons native arguments)
-                                           :output nil :error-output :string)
-            (process-protocol:process-error (c)
-              (error 'ffmpeg-not-found
-                     :program native :arguments arguments :cause c
-                     :message (format nil "cannot start ~a: ~a" native c))))
-        (declare (ignore output))
-        (unless (eql code 0)
-          (error 'ffmpeg-error :program native :arguments arguments :exit-code code
-                               :stderr-tail (%stderr-tail stderr)))
-        stderr))))
+    (multiple-value-bind (code output stderr)
+        (handler-case (stack-process:run (cons found arguments)
+                                         :output nil :error-output :string)
+          (process-protocol:process-error (c)
+            (error 'ffmpeg-not-found
+                   :program found :arguments arguments :cause c
+                   :message (format nil "cannot start ~a: ~a" found c))))
+      (declare (ignore output))
+      (unless (and (eql code 0)
+                   (not (search "Error processing packet in decoder" stderr)))
+        (error 'ffmpeg-error :program found :arguments arguments :exit-code code
+                             :stderr-tail (%stderr-tail stderr)))
+      stderr)))
 
 (defun run-ffmpeg (arguments &key program)
   "Run ffmpeg with ARGUMENTS; its standard error, or FFMPEG-ERROR (file header)."

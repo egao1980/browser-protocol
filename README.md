@@ -32,7 +32,7 @@ JSON goes through [`json-protocol`](https://github.com/egao1980/json-protocol) (
 (stack-browser:connect-cdp "ws://127.0.0.1:9222/devtools/browser/<id>") ; close-browser only detaches
 ```
 
-`launch-browser` finds the browser with `find-browser-executable` (`CHROME_PATH`, the usual macOS / Windows install paths, then `google-chrome`, `chromium`, … on `PATH`), starts it with `--remote-debugging-port=0` and a temporary `--user-data-dir`, reads the port from `DevToolsActivePort`, opens the browser websocket (`ws-protocol`, websocket-driver backend) and attaches to a page target with a flattened session. Keys: `:executable` `:headless` (default `t`) `:args` `:user-data-dir` (kept on close) `:url` `:timeout` (seconds, start and each command; default 30) `:sandbox` (`nil` adds `--no-sandbox`; the default as root). It always passes `--use-mock-keychain`, as Puppeteer and Playwright do: on macOS under a HOME with no login keychain (a CI runner's fresh HOME) Chrome otherwise waits on a keychain dialog and every network request hangs (0.4.1, #22). The browser's output goes to `chrome.log` in the temporary directory, named in the error when it fails to start. The process runs in its own process group (`process-protocol`), so close stops its helpers too. A launched browser still open when the image exits (`uiop:quit`, the end of a `--non-interactive` script, an unhandled error there) or dumps itself is stopped by an exit hook (`process-protocol`, on SBCL, CCL, ECL and ABCL; 0.4.3, #26), and its temporary files go (0.4.0). A Lisp killed with SIGKILL still leaves it behind.
+`launch-browser` finds the browser with `find-browser-executable` (`CHROME_PATH`, the usual macOS / Windows install paths, then `google-chrome`, `chromium`, … on `PATH`), starts it with `--remote-debugging-port=0` and a temporary `--user-data-dir`, reads the port from `DevToolsActivePort`, opens the browser websocket (`ws-protocol`, websocket-driver backend) and attaches to a page target with a flattened session. Keys: `:executable` `:headless` (default `t`) `:args` `:user-data-dir` (kept on close) `:url` `:timeout` (seconds, start and each command; default 30) `:sandbox` (`nil` adds `--no-sandbox`; the default as root). It always passes `--use-mock-keychain`, as Puppeteer and Playwright do: on macOS under a HOME with no login keychain (a CI runner's fresh HOME) Chrome otherwise waits on a keychain dialog and every network request hangs (0.4.1, #22). The browser's output goes to `chrome.log` in the temporary directory, and its last lines are in the error when it fails to start (`browser-error-log-tail`). The process runs in its own process group (`process-protocol`), so close stops its helpers too. A launched browser still open when the image exits (`uiop:quit`, the end of a `--non-interactive` script, an unhandled error there) or dumps itself is stopped by an exit hook (`process-protocol`, on SBCL, CCL, ECL and ABCL; 0.4.3, #26), and its temporary files go (0.4.0). A Lisp killed with SIGKILL runs no hook: a small watchdog process next to the browser (`sh`; `cmd` on Windows) sees its pipe from the Lisp close, stops the browser and deletes the files (0.5.0, #21).
 
 ## Page options (0.4.0)
 
@@ -49,6 +49,26 @@ JSON goes through [`json-protocol`](https://github.com/egao1980/json-protocol) (
 `print-pdf` sends only the options given, so no options keep Chrome's defaults (Letter, 0.4 in margins). The mock backend records options (`mock-browser-screenshot-options`, `mock-browser-pdf-options`, `mock-browser-input-files`).
 
 `screenshot` (0.4.2, #23) restores the root scrollbar and layout after a `:full-page`, `:clip` or `:selector` shot: Chrome's `captureBeyondViewport` hides scrollbars and leaves the layout scrollbar-less unless it is laid out again, so when the layout viewport grows the backend sends a one-pixel device-metrics override and clears it. The capture's temporary layout (and that restore) can fire page `resize` events; the final layout is the one from before the call.
+
+## Page tests (0.5.0)
+
+```lisp
+(stack-browser:installed-browsers)                       ; => ((:chrome . "/Applications/…") (:edge . "…"))
+(stack-browser:with-browser (b :browser :edge)           ; by name; the default is the first installed
+  (stack-browser:with-page-log (log b)                   ; start it before navigate
+    (stack-browser:navigate b "http://127.0.0.1:8080/")
+    (stack-browser:wait-for b "document.querySelector('#ready')") ; a JS expression until it is true
+    (stack-browser:click-element b "button" :text "Save") ; a real mouse click
+    (stack-browser:type-text b "Ada" :selector "#name")
+    (stack-browser:wait-for b (lambda () (stack-browser:page-log-requests log)) :timeout 5)
+    (stack-browser:page-log-errors log)                  ; uncaught errors: page-error-text / -url / -line
+    (stack-browser:page-log-console log)                 ; console-message-level / -text / -url / -line
+    (mapcar #'stack-browser:network-request-url (stack-browser:page-log-requests log))))
+```
+
+- `wait-for`: a JavaScript expression until its value is true, or a function until it returns true; → the value. A `browser-error` on the way counts as "not yet"; past `:timeout` it is a `browser-timeout` whose `browser-error-cause` is the last one.
+- `start-page-log` / `stop-page-log` / `with-page-log`: console messages (Chrome's own too: failed loads, Content-Security-Policy violations), uncaught errors and network requests (`network-request-url` `-method` `-type` `-status` `-error`; a redirect is its own request, WebSockets are included) of the page, across navigations. Requests of other targets (a worker, an out-of-process iframe) are not seen.
+- `click-element`: scrolls the element into view and clicks its middle with the mouse, so the page gets trusted events (`click :selector` calls the element's `click()`). `:text`, `:button`, `:count`; an element that is missing, not shown or covered is a `browser-error` (`:force t` clicks anyway).
 
 **Plist params.** `cdp-call` params may be a hash-table, plist or alist. A key spelled as Lisp code is camelCased (`:request-id` → `requestId`, `:url-pattern` → `urlPattern`); a key with lowercase letters keeps them (`:|requestId|`); strings stay as they are. Plists nest, also inside lists and vectors: `(cdp-call b "Fetch.enable" (list :patterns (vector (list :url-pattern "*"))))`.
 
@@ -126,7 +146,11 @@ cl-repo test browser-protocol/record   # live tests skip without Chrome / ffmpeg
 
 Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operations establish `retry` and `use-value`.
 
-`:world` catalogue does not yet intern `:browser` (capability-protocol 0.2.1). The capability subsystem registers an adapter on a live `:world` catalogue when the vocab can be extended, otherwise on a blackboard:
+`browser-disconnected` says why (0.5.0): `browser-disconnected-process-status` is `:exited` (with `browser-disconnected-exit-code`), `:running` (only the connection ended) or `nil` (not a browser `launch-browser` started); `browser-disconnected-close-code` / `-close-reason` come from the websocket's Close frame; `browser-error-log-tail` has the last lines the browser wrote. The report prints all of it.
+
+Logs and spans (0.5.0): with a `log-protocol` backend, info for a browser started and stopped (pid, port), warn for a lost connection (close code, reason, whether the browser runs, exit code), for the first event dropped from a full buffer and for a recording a lost connection ended, debug per command (method, id, ms). With a `telemetry-protocol` backend, the spans `browser.launch`, `browser.navigate` (`url.full`) and `browser.command` (`cdp.method`). Neither has command params, typed text, scripts or page data; URLs are without user, query and fragment.
+
+capability-protocol's `:world` has no `:browser`. `make-browser-catalogue` of the capability subsystem is a `:world` catalogue with it added and an adapter registered:
 
 ```lisp
 (asdf:load-system "browser-protocol/capability")
@@ -137,7 +161,7 @@ Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operatio
    'stack-browser:navigate "https://ex.test"))
 ```
 
-Computer-use tools: `click`, `type`, `scroll`, `navigate`, `done`. Image *input* wire encoding lives in `llm-protocol-openai` / `llm-protocol-anthropic` (`encode-image-part`). Image generation is out of scope.
+Computer-use tools: `click`, `type`, `scroll`, `navigate`, `done`. `computer-use-loop` keeps the conversation (0.5.0): each step sees the earlier calls and their results, and the newest screenshot only. Bad arguments, an unknown action or a `browser-error` become an error result the model can answer (`:error` in `computer-use-step-actions`); `browser-disconnected` ends the loop. With `computer-use-step`, pass the last step's `computer-use-step-turns` as `:turns`. Image *input* wire encoding lives in `llm-protocol-openai` / `llm-protocol-anthropic` (`encode-image-part`). Image generation is out of scope.
 
 ## License
 

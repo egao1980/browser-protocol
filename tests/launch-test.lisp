@@ -126,6 +126,78 @@
         (ok (eql before (client-width))
             (format nil "selector screenshot keeps clientWidth ~a (was ~a)" (client-width) before))))))
 
+(defun %start-stand-in (script &rest options)
+  "LAUNCH-BROWSER with an sh SCRIPT in place of the browser. → the
+   BROWSER-ERROR it signals, or NIL."
+  (uiop:with-temporary-file (:stream s :pathname exe :prefix "fake-chrome")
+    (format s "#!/bin/sh~%~a~%" script)
+    :close-stream
+    (uiop:run-program (list "chmod" "+x" (uiop:native-namestring exe)))
+    (handler-case (progn (apply #'browser-protocol:launch-browser
+                                :executable (uiop:native-namestring exe) options)
+                    nil)
+      (browser-protocol:browser-error (c) c))))
+
+(deftest failed-start-says-what-the-browser-wrote
+  ;; #38: the log itself goes with the temporary directory.
+  (if (uiop:os-windows-p)
+      (skip "stand-in executable is a shell script")
+      (let ((exited (%start-stand-in "echo 'libnss3.so missing' >&2; exit 127"))
+            (silent (%start-stand-in "echo 'still thinking'; sleep 30" :timeout 1)))
+        (ok (equal "libnss3.so missing" (browser-protocol:browser-error-log-tail exited)))
+        (ok (search "exited (code 127)" (princ-to-string exited)))
+        (ok (search "libnss3.so missing" (princ-to-string exited)))
+        (ok (not (search "chrome.log" (princ-to-string exited))) "names no deleted file")
+        (ok (typep silent 'browser-protocol:browser-timeout))
+        (ok (search "still thinking" (princ-to-string silent))))))
+
+(deftest root-has-no-sandbox
+  ;; #41: on every Lisp. The stand-in prints its arguments.
+  (if (uiop:os-windows-p)
+      (skip "no uid here")
+      (let ((root (string= "0" (uiop:run-program '("id" "-u") :output '(:string :stripped t))))
+            (argv (browser-protocol:browser-error-log-tail (%start-stand-in "echo \"$@\""))))
+        (ok (eq root (browser-protocol::%root-p)))
+        (ok (eq root (and (search "--no-sandbox" argv) t))))))
+
+(deftest run-directory-is-private
+  ;; #42: the log and the profile; the system's temporary directory may be shared.
+  (if (uiop:os-windows-p)
+      (skip "no POSIX modes here")
+      (let ((mode (browser-protocol:browser-error-log-tail
+                   (%start-stand-in "for a; do case $a in --user-data-dir=*) ls -ld \"${a#*=}/..\";; esac; done"))))
+        (ok (uiop:string-prefix-p "drwx------" mode) mode))))
+
+(deftest a-directory-is-no-browser
+  ;; #43: PATH with a directory chromium/ before the program.
+  (let* ((root (uiop:ensure-directory-pathname
+                (merge-pathnames (format nil "browser-path-~36r/" (random (expt 36 10) (make-random-state t)))
+                                 (uiop:temporary-directory))))
+         (exe (if (uiop:os-windows-p) ".exe" ""))
+         (program (merge-pathnames (uiop:parse-native-namestring (format nil "b/chromium~a" exe)) root))
+         (path (uiop:getenv "PATH"))
+         (chrome (uiop:getenv "CHROME_PATH"))
+         (browser-protocol:*browser-executable-candidates* '())
+         (browser-protocol:*browser-executable-names* '("chromium")))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist (merge-pathnames (format nil "a/chromium~a/" exe) root))
+           (ensure-directories-exist program)
+           (setf (stack-process:environment-variable "CHROME_PATH") ""
+                 (stack-process:environment-variable "PATH")
+                 (format nil "~a~a~a"
+                         (uiop:native-namestring (merge-pathnames "a/" root))
+                         (uiop:inter-directory-separator)
+                         (uiop:native-namestring (merge-pathnames "b/" root))))
+           (ok (null (browser-protocol:find-browser-executable)))
+           (with-open-file (s program :direction :output) (terpri s))
+           (ok (uiop:pathname-equal program (uiop:parse-native-namestring
+                                             (browser-protocol:find-browser-executable))))
+           (ok (equal '(:chromium) (mapcar #'car (browser-protocol:installed-browsers)))))
+      (setf (stack-process:environment-variable "PATH") path
+            (stack-process:environment-variable "CHROME_PATH") (or chrome ""))
+      (uiop:delete-directory-tree root :validate t))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.

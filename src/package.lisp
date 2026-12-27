@@ -65,12 +65,41 @@
            #:pump-cdp-events
            #:*cdp-receive-timeout*
            #:*cdp-event-buffer-limit*
+           ;; page tests
+           #:wait-for
+           #:click-element
+           #:page-log
+           #:start-page-log
+           #:stop-page-log
+           #:with-page-log
+           #:page-log-console
+           #:page-log-errors
+           #:page-log-requests
+           #:console-message
+           #:console-message-p
+           #:console-message-level
+           #:console-message-text
+           #:console-message-url
+           #:console-message-line
+           #:page-error
+           #:page-error-p
+           #:page-error-text
+           #:page-error-url
+           #:page-error-line
+           #:network-request
+           #:network-request-p
+           #:network-request-url
+           #:network-request-method
+           #:network-request-type
+           #:network-request-status
+           #:network-request-error
 
            ;; browser-protocol/launch
            #:launch-browser
            #:with-browser
            #:connect-cdp
            #:find-browser-executable
+           #:installed-browsers
            #:*browser-executable-candidates*
            #:*browser-executable-names*
            #:chrome-browser-backend
@@ -116,6 +145,12 @@
            #:browser-adapter-backend
            #:make-browser-adapter
            #:make-browser-catalogue
-           #:register-browser-backend))
+           #:register-browser-backend
+           #:browser-error-log-tail
+           #:browser-disconnected-close-code
+           #:browser-disconnected-close-reason
+           #:browser-disconnected-process-status
+           #:browser-disconnected-exit-code
+           #:computer-use-step-turns))
 
 (in-package #:browser-protocol)

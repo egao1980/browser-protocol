@@ -40,13 +40,11 @@
 (defun %chrome-path () (bp:find-browser-executable))
 
 (defun %tool-path (name env)
-  (let ((value (uiop:getenv env))
-        (exe (if (uiop:os-windows-p) (concatenate 'string name ".exe") name)))
-    (or (and value (plusp (length value)) (probe-file value) (uiop:native-namestring (probe-file value)))
-        (let ((found (bp::%on-path name))) (and found (uiop:native-namestring found)))
-        (find-if #'probe-file (list (format nil "/opt/homebrew/bin/~a" exe)
-                                    (format nil "/usr/local/bin/~a" exe)
-                                    (format nil "/usr/bin/~a" exe))))))
+  (some (lambda (program) (and program (stack-process:find-program program)))
+        (list (uiop:getenv env) name
+              (format nil "/opt/homebrew/bin/~a" name)
+              (format nil "/usr/local/bin/~a" name)
+              (format nil "/usr/bin/~a" name))))
 
 (defun %ffmpeg-path () (%tool-path "ffmpeg" "FFMPEG_PATH"))
 
@@ -308,13 +306,17 @@
                  (#\% (write-string "%25" s))
                  (t (write-char ch s)))))))
 
+(deffixture live-browser ()
+  (let ((browser (bp:launch-browser :timeout 30
+                                    :args '("--autoplay-policy=no-user-gesture-required"))))
+    (yield browser)
+    (bp:close-browser browser)))
+
 (defmacro with-live-browser ((var) &body body)
   `(if (null (%chrome-path))
        (skip "no Chrome/Chromium (set CHROME_PATH)")
-       (let ((,var (bp:launch-browser :timeout 30
-                                      :args '("--autoplay-policy=no-user-gesture-required"))))
-         (unwind-protect (progn ,@body)
-           (bp:close-browser ,var)))))
+       (with-fixture (,var live-browser)
+         ,@body)))
 
 (defun %evaluate-awaited (backend expression)
   "Runtime.evaluate with awaitPromise (eval-js does not await, browser-protocol#8)."
@@ -459,13 +461,17 @@
 
 ;;; --- ffmpeg: saved frames to MP4 --------------------------------------------
 
+(deffixture mp4-directory ()
+  (let ((dir (%scratch-directory "mp4")))
+    (yield dir)
+    (%remove-directory dir)))
+
 (defmacro with-ffmpeg ((dir) &body body)
   `(if (not (and (%ffmpeg-path) (%ffprobe-path)))
        (skip "no ffmpeg / ffprobe (set FFMPEG_PATH)")
-       (let ((,dir (%scratch-directory "mp4"))
-             (rec:*ffmpeg-program* (%ffmpeg-path)))
-         (unwind-protect (progn ,@body)
-           (%remove-directory ,dir)))))
+       (let ((rec:*ffmpeg-program* (%ffmpeg-path)))
+         (with-fixture (,dir mp4-directory)
+           ,@body))))
 
 (defun %saved-frames (dir)
   "Black and white 101x75 frames and a grey 160x120 one, at 1000, 1000.5 and 1000.75."
@@ -531,30 +537,47 @@
         (ok (%stream streams "video"))
         (ok (null (%stream streams "audio")) "no audio stream, not a silent one")))))
 
-(deftest live-ffmpeg-failure-and-retry
+(defun %ffmpeg-loses-decoding-errors-p ()
+  "True for ffmpeg 6.1 and 7.0: exit code 0 after a decoding error, -xerror or not."
+  (let ((version (%run (%ffmpeg-path) "-version")))
+    (some (lambda (v) (or (search (format nil "version ~a" v) version)
+                          (search (format nil "version n~a" v) version)))
+          '("6.1" "7.0"))))
+
+(deftest live-broken-frame-is-an-error
+  ;; On every ffmpeg, those that exit with 0 included.
   (with-ffmpeg (dir)
     (let* ((frames (%saved-frames dir))
-           (bad (rec:recording-frame-pathname (second frames)))
-           (r (rec:make-recording :directory (merge-pathnames "rec/" dir) :frames frames))
-           (out (merge-pathnames "retry.mp4" dir))
-           (failures '()))
-      (%write-octets bad (%octets 1 2 3 4 5))
-      (ok (equal (merge-pathnames out)
-                 (handler-bind ((rec:ffmpeg-error
-                                  (lambda (c)
-                                    (push c failures)
-                                    (%make-jpeg bad "white" 101 75)
-                                    (bp:invoke-retry c))))
-                   (rec:write-video r out :tail 0)))
-          "RETRY after fixing the frame")
-      (ok (= 1 (length failures)))
-      (let ((c (first failures)))
-        (ok (not (typep c 'rec:ffmpeg-not-found)))
-        (ok (and (integerp (rec:ffmpeg-error-exit-code c)) (/= 0 (rec:ffmpeg-error-exit-code c))))
-        (ok (plusp (length (rec:ffmpeg-error-stderr-tail c))) (rec:ffmpeg-error-stderr-tail c))
-        (ok (<= (length (uiop:split-string (rec:ffmpeg-error-stderr-tail c) :separator '(#\Newline)))
-                rec:+ffmpeg-stderr-tail-lines+)))
-      (ok (probe-file out)))))
+           (r (rec:make-recording :directory (merge-pathnames "rec/" dir) :frames frames)))
+      (%write-octets (rec:recording-frame-pathname (second frames)) (%octets 1 2 3 4 5))
+      (ok (signals (rec:write-video r (merge-pathnames "broken.mp4" dir) :tail 0)
+                   'rec:ffmpeg-error)))))
+
+(deftest live-ffmpeg-failure-and-retry
+  (with-ffmpeg (dir)
+    (if (%ffmpeg-loses-decoding-errors-p) (skip "this ffmpeg exits with 0 after a decoding error (LIVE-BROKEN-FRAME-IS-AN-ERROR covers it)")
+        (let* ((frames (%saved-frames dir))
+               (bad (rec:recording-frame-pathname (second frames)))
+               (r (rec:make-recording :directory (merge-pathnames "rec/" dir) :frames frames))
+               (out (merge-pathnames "retry.mp4" dir))
+               (failures '()))
+          (%write-octets bad (%octets 1 2 3 4 5))
+          (ok (equal (merge-pathnames out)
+                     (handler-bind ((rec:ffmpeg-error
+                                      (lambda (c)
+                                        (push c failures)
+                                        (%make-jpeg bad "white" 101 75)
+                                        (bp:invoke-retry c))))
+                       (rec:write-video r out :tail 0)))
+              "RETRY after fixing the frame")
+          (ok (= 1 (length failures)))
+          (let ((c (first failures)))
+            (ok (not (typep c 'rec:ffmpeg-not-found)))
+            (ok (and (integerp (rec:ffmpeg-error-exit-code c)) (/= 0 (rec:ffmpeg-error-exit-code c))))
+            (ok (plusp (length (rec:ffmpeg-error-stderr-tail c))) (rec:ffmpeg-error-stderr-tail c))
+            (ok (<= (length (uiop:split-string (rec:ffmpeg-error-stderr-tail c) :separator '(#\Newline)))
+                    rec:+ffmpeg-stderr-tail-lines+)))
+          (ok (probe-file out))))))
 
 (deftest live-find-ffmpeg-finds-it
   (if (null (%ffmpeg-path))

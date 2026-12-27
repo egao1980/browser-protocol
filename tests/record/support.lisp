@@ -201,26 +201,42 @@
 (defparameter +jpeg-a+ (%octets #xFF #xD8 #xFF #xE0 1 2 3 #xFF #xD9))
 (defparameter +jpeg-b+ (%octets #xFF #xD8 #xFF #xE0 4 5 6 7 #xFF #xD9))
 
+(defvar *recording-options* '()
+  "START-RECORDING's / MAKE-RECORDING's options for the recording fixtures.")
+
+(deffixture fake-peer ()
+  (yield (make-instance 'fake-peer)))
+
+(deffixture fake-recording (fake-peer)
+  "A recording of a backend on FAKE-PEER; stopped if still active, discarded."
+  (let ((recording (apply #'rec:start-recording (fake-recording-backend fake-peer)
+                          *recording-options*)))
+    (yield recording)
+    (when (rec:recording-active-p recording)
+      (ignore-errors (rec:stop-recording recording)))
+    (ignore-errors (rec:discard-recording recording))))
+
 (defmacro with-fake-recording ((recording peer &rest options) &body body)
-  "Bind RECORDING to a recording of a fake backend (PEER its peer) around BODY;
-   stop it if still active and discard it on the way out."
-  (let ((backend (gensym "BACKEND")))
-    `(multiple-value-bind (,backend ,peer) (fake-recording-backend)
+  "Bind RECORDING to a recording of a fake backend (PEER its peer) around BODY."
+  `(let ((*recording-options* (list ,@options)))
+     (with-fixtures ((,peer fake-peer) (,recording fake-recording))
        (declare (ignorable ,peer))
-       (let ((,recording (rec:start-recording ,backend ,@options)))
-         (unwind-protect (progn ,@body)
-           (when (rec:recording-active-p ,recording)
-             (ignore-errors (rec:stop-recording ,recording)))
-           (ignore-errors (rec:discard-recording ,recording)))))))
+       ,@body)))
 
 (defun %frames-arrived (recording n)
   "Wait until RECORDING has N frames; -> true when it has."
   (%wait-until (lambda () (>= (length (rec:recording-frames recording)) n))))
 
+(deffixture made-recording ()
+  "A MAKE-RECORDING; its directory (a temporary one) goes without DISCARD-RECORDING."
+  (let ((recording (apply #'rec:make-recording *recording-options*))
+        (own-directory (getf *recording-options* :directory)))
+    (yield recording)
+    (unless own-directory
+      (%remove-directory (rec:recording-directory recording)))))
+
 (defmacro with-made-recording ((recording &rest options) &body body)
-  "Bind RECORDING to (MAKE-RECORDING ,@OPTIONS) around BODY, then remove its
-   directory (a temporary one) without DISCARD-RECORDING."
-  `(let ((,recording (rec:make-recording ,@options)))
-     (unwind-protect (progn ,@body)
-       (unless (getf (list ,@options) :directory)
-         (%remove-directory (rec:recording-directory ,recording))))))
+  "Bind RECORDING to (MAKE-RECORDING ,@OPTIONS) around BODY."
+  `(let ((*recording-options* (list ,@options)))
+     (with-fixture (,recording made-recording)
+       ,@body)))

@@ -5,7 +5,7 @@
 ;;;; the machine has no audio output device.
 
 (defpackage #:browser-protocol/record/tests
-  (:use #:cl #:rove)
+  (:use #:cl #:rove #:rove-fixtures)
   (:local-nicknames (#:rec #:browser-protocol/record)
                     (#:bp #:browser-protocol)
                     (#:audio #:audio-protocol)
