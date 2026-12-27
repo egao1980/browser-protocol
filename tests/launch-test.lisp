@@ -183,18 +183,19 @@
          (progn
            (ensure-directories-exist (merge-pathnames (format nil "a/chromium~a/" exe) root))
            (ensure-directories-exist program)
-           (setf (uiop:getenv "CHROME_PATH") ""
-                 (uiop:getenv "PATH") (format nil "~a~a~a"
-                                              (uiop:native-namestring (merge-pathnames "a/" root))
-                                              (uiop:inter-directory-separator)
-                                              (uiop:native-namestring (merge-pathnames "b/" root))))
+           (setf (stack-process:environment-variable "CHROME_PATH") ""
+                 (stack-process:environment-variable "PATH")
+                 (format nil "~a~a~a"
+                         (uiop:native-namestring (merge-pathnames "a/" root))
+                         (uiop:inter-directory-separator)
+                         (uiop:native-namestring (merge-pathnames "b/" root))))
            (ok (null (browser-protocol:find-browser-executable)))
            (with-open-file (s program :direction :output) (terpri s))
            (ok (uiop:pathname-equal program (uiop:parse-native-namestring
                                              (browser-protocol:find-browser-executable))))
            (ok (equal '(:chromium) (mapcar #'car (browser-protocol:installed-browsers)))))
-      (setf (uiop:getenv "PATH") path
-            (uiop:getenv "CHROME_PATH") (or chrome ""))
+      (setf (stack-process:environment-variable "PATH") path
+            (stack-process:environment-variable "CHROME_PATH") (or chrome ""))
       (uiop:delete-directory-tree root :validate t))))
 
 ;;; The command line itself, with no real browser: a stand-in executable
