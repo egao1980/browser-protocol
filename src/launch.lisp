@@ -139,7 +139,9 @@
                   :documentation "Temporary directory (profile, log) removed on close.")
    (watchdog :initform nil :accessor %chrome-watchdog
              :documentation "Process handle of %START-WATCHDOG's process.")
-   (target-id :initform nil :accessor chrome-browser-target-id))
+   (target-id :initform nil :accessor chrome-browser-target-id)
+   (closing-p :initform nil :accessor %chrome-closing-p
+              :documentation "True once we end the connection or the browser: no news then."))
   (:documentation
    "CDP over a websocket to Chrome / Chromium / Edge. From LAUNCH-BROWSER
     (CLOSE-BROWSER closes the browser) or CONNECT-CDP (CLOSE-BROWSER detaches
@@ -192,6 +194,17 @@
              :log-tail (%log-tail backend)
              (append initargs (list :cause (getf closed :error)))))))
 
+(defun %log-lost-transport (backend inbox)
+  (multiple-value-bind (status exit-code) (%process-status (chrome-browser-process backend))
+    (let* ((closed (%inbox-closed inbox))
+           (problem (getf closed :error)))
+      (log-protocol:log-warn "browser connection lost"
+                             :close-code (getf closed :code)
+                             :close-reason (getf closed :reason)
+                             :error (and problem (princ-to-string problem))
+                             :browser status
+                             :exit-code exit-code))))
+
 (defun %open-transport (backend ws-url ws-backend)
   (let* ((inbox (%make-inbox))
          (conn (handler-case
@@ -210,7 +223,10 @@
                                     (encoding-protocol:decode message)))))
     (ws:on conn :close
            (lambda (&key code reason &allow-other-keys)
-             (%inbox-close inbox :code code :reason reason)))
+             (progn
+               (%inbox-close inbox :code code :reason reason)
+               (unless (%chrome-closing-p backend)
+                 (%log-lost-transport backend inbox)))))
     (ws:on conn :error
            (lambda (&optional error &rest more)
              (declare (ignore more))
@@ -229,6 +245,7 @@
     backend))
 
 (defun %close-transport (backend)
+  (setf (%chrome-closing-p backend) t)
   (let ((conn (%chrome-connection backend)))
     (setf (%chrome-connection backend) nil
           (cdp-send-fn backend) nil
@@ -337,60 +354,65 @@
    NIL adds --no-sandbox (the default when running as root, where Chrome
    refuses to start sandboxed). The browser's output goes to chrome.log in
    the temporary directory."
-  (let* ((exe (or executable
-                  (find-browser-executable browser)
-                  (error 'browser-error
-                         :message (format nil "no ~:[Chrome / Chromium / Edge~;~:*~(~a~)~] found~@[ (installed: ~{~(~a~)~^, ~})~]: pass :executable or set CHROME_PATH"
-                                          browser (mapcar #'car (installed-browsers))))))
-         (run-dir (cl-stack-pathlib:path-pathname
-                   (cl-stack-pathlib:make-temp-directory :prefix "browser-protocol-")))
-         (profile (uiop:ensure-directory-pathname
-                   (or user-data-dir (merge-pathnames "profile/" run-dir))))
-         (log (merge-pathnames +chrome-log-name+ run-dir))
-         (port-file (merge-pathnames "DevToolsActivePort" profile))
-         (argv (append (list (uiop:native-namestring exe))
-                       (when headless (list "--headless=new"))
-                       (list "--remote-debugging-port=0"
-                             (format nil "--user-data-dir=~a" (uiop:native-namestring profile))
-                             "--no-first-run"
-                             "--no-default-browser-check"
-                             "--disable-background-networking"
-                             "--disable-sync"
-                             ;; macOS: no login keychain under a fresh HOME (CI) means a
-                             ;; SecurityAgent dialog nobody answers, and every network
-                             ;; request hangs (#22). Puppeteer and Playwright pass it too.
-                             "--use-mock-keychain")
-                       (unless sandbox (list "--no-sandbox"))
-                       args
-                       (list url)))
-         (backend (make-instance 'chrome-browser-backend
-                                 :timeout timeout :profile profile :run-directory run-dir))
-         (done nil))
-    (ensure-directories-exist profile)
-    ;; A reused profile keeps the file of its last run, with a dead port.
-    (when (probe-file port-file)
-      (delete-file port-file))
-    (unwind-protect
-         (progn
-           (setf (chrome-browser-process backend)
-                 (handler-case
-                     (stack-process:launch argv :output log :error-output :output
-                                                :process-group t)
-                   (stack-process:process-error (c)
-                     (error 'browser-error
-                            :cause c
-                            :message (format nil "cannot start ~a: ~a" exe c)))))
-           (%register-launched backend)
-           (%start-watchdog backend)
-           (%connect-backend backend
-                             (%devtools-ws-url backend timeout)
-                             ws-backend)
-           (setf done t)
-           backend)
-      (unless done
-        (%stop-browser-process backend)
-        (%remove-run-directory backend)
-        (%stop-watchdog backend)))))
+  (%with-span ("browser.launch")
+    (let* ((exe (or executable
+                    (find-browser-executable browser)
+                    (error 'browser-error
+                           :message (format nil "no ~:[Chrome / Chromium / Edge~;~:*~(~a~)~] found~@[ (installed: ~{~(~a~)~^, ~})~]: pass :executable or set CHROME_PATH"
+                                            browser (mapcar #'car (installed-browsers))))))
+           (run-dir (cl-stack-pathlib:path-pathname
+                     (cl-stack-pathlib:make-temp-directory :prefix "browser-protocol-")))
+           (profile (uiop:ensure-directory-pathname
+                     (or user-data-dir (merge-pathnames "profile/" run-dir))))
+           (log (merge-pathnames +chrome-log-name+ run-dir))
+           (port-file (merge-pathnames "DevToolsActivePort" profile))
+           (argv (append (list (uiop:native-namestring exe))
+                         (when headless (list "--headless=new"))
+                         (list "--remote-debugging-port=0"
+                               (format nil "--user-data-dir=~a" (uiop:native-namestring profile))
+                               "--no-first-run"
+                               "--no-default-browser-check"
+                               "--disable-background-networking"
+                               "--disable-sync"
+                               ;; macOS: no login keychain under a fresh HOME (CI) means a
+                               ;; SecurityAgent dialog nobody answers, and every network
+                               ;; request hangs (#22). Puppeteer and Playwright pass it too.
+                               "--use-mock-keychain")
+                         (unless sandbox (list "--no-sandbox"))
+                         args
+                         (list url)))
+           (backend (make-instance 'chrome-browser-backend
+                                   :timeout timeout :profile profile :run-directory run-dir))
+           (done nil))
+      (ensure-directories-exist profile)
+      ;; A reused profile keeps the file of its last run, with a dead port.
+      (when (probe-file port-file)
+        (delete-file port-file))
+      (unwind-protect
+           (progn
+             (setf (chrome-browser-process backend)
+                   (handler-case
+                       (stack-process:launch argv :output log :error-output :output
+                                                  :process-group t)
+                     (stack-process:process-error (c)
+                       (error 'browser-error
+                              :cause c
+                              :message (format nil "cannot start ~a: ~a" exe c)))))
+             (%register-launched backend)
+             (%start-watchdog backend)
+             (let ((ws-url (%devtools-ws-url backend timeout)))
+               (%connect-backend backend ws-url ws-backend)
+               (log-protocol:log-info "browser started"
+                                      :program (uiop:native-namestring exe)
+                                      :pid (stack-process:pid (chrome-browser-process backend))
+                                      :port (parse-integer ws-url :start (length "ws://127.0.0.1:")
+                                                                  :junk-allowed t)))
+             (setf done t)
+             backend)
+        (unless done
+          (%stop-browser-process backend)
+          (%remove-run-directory backend)
+          (%stop-watchdog backend))))))
 
 (defvar *launched-browsers* '()
   "CHROME-BROWSER-BACKENDs LAUNCH-BROWSER started and CLOSE-BROWSER has not
@@ -474,7 +496,8 @@ rm -rf -- \"$2\" 2>/dev/null || { sleep 1; rm -rf -- \"$2\"; }"
   (let ((process (chrome-browser-process backend)))
     (%unregister-launched backend)
     (when process
-      (setf (chrome-browser-process backend) nil)
+      (setf (%chrome-closing-p backend) t
+            (chrome-browser-process backend) nil)
       (when (plusp grace)
         (handler-case (stack-process:wait process :timeout grace)
           (stack-process:process-error () nil)))
@@ -482,7 +505,10 @@ rm -rf -- \"$2\" 2>/dev/null || { sleep 1; rm -rf -- \"$2\"; }"
       (handler-case (stack-process:kill process :tree t :force t)
         (stack-process:process-error () nil))
       (handler-case (stack-process:wait process :timeout 5)
-        (stack-process:process-error () nil)))))
+        (stack-process:process-error () nil))
+      (log-protocol:log-info "browser stopped"
+                             :pid (stack-process:pid process)
+                             :exit-code (nth-value 1 (%process-status process))))))
 
 (defparameter *run-directory-removal-patience* 10
   "Seconds %REMOVE-RUN-DIRECTORY keeps retrying on Windows (#14).")
@@ -503,9 +529,12 @@ rm -rf -- \"$2\" 2>/dev/null || { sleep 1; rm -rf -- \"$2\"; }"
               (let ((left (%seconds-left deadline)))
                 (if (and (uiop:os-windows-p) (plusp left))
                     (sleep 0.25)
-                    (return (warn "browser-protocol: could not remove ~a: ~a" dir c)))))))))))
+                    (return (log-protocol:log-warn "could not remove the browser's temporary directory"
+                                                   :directory (uiop:native-namestring dir)
+                                                   :error (princ-to-string c))))))))))))
 
 (defmethod close-browser ((backend chrome-browser-backend))
+  (setf (%chrome-closing-p backend) t)
   (unwind-protect
        (cond
          ;; Launched: Browser.close (CDP-BROWSER-BACKEND's method).

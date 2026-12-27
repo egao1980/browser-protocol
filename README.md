@@ -148,6 +148,8 @@ Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operatio
 
 `browser-disconnected` says why (0.5.0): `browser-disconnected-process-status` is `:exited` (with `browser-disconnected-exit-code`), `:running` (only the connection ended) or `nil` (not a browser `launch-browser` started); `browser-disconnected-close-code` / `-close-reason` come from the websocket's Close frame; `browser-error-log-tail` has the last lines the browser wrote. The report prints all of it.
 
+Logs and spans (0.5.0): with a `log-protocol` backend, info for a browser started and stopped (pid, port), warn for a lost connection (close code, reason, whether the browser runs, exit code), for the first event dropped from a full buffer and for a recording a lost connection ended, debug per command (method, id, ms). With a `telemetry-protocol` backend, the spans `browser.launch`, `browser.navigate` (`url.full`) and `browser.command` (`cdp.method`). Neither has command params, typed text, scripts or page data; URLs are without user, query and fragment.
+
 capability-protocol's `:world` has no `:browser`. `make-browser-catalogue` of the capability subsystem is a `:world` catalogue with it added and an adapter registered:
 
 ```lisp

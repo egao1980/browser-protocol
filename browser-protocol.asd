@@ -7,7 +7,9 @@
   ;; bt2 (the stack's concurrency default): replies and events reach their
   ;; waiters across threads and handler re-entry (#2).
   :depends-on ("llm-protocol" (:version "json-protocol" "0.22.0") "encoding-protocol"
-               "bordeaux-threads")
+               "bordeaux-threads"
+               (:version "log-protocol" "0.3.0")
+               (:version "telemetry-protocol" "0.7.0"))
   :properties (:cl-repo
                (:ci (:with ("browser-protocol/capability" "browser-protocol/launch"))))
   :serial t
@@ -15,6 +17,7 @@
   :components ((:file "package")
                (:file "conditions")
                (:file "protocol")
+               (:file "observe")
                (:file "cdp")
                (:file "page")
                (:file "mock")
@@ -27,7 +30,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("browser-protocol" "ws-protocol" "ws-backend-websocket-driver"
-               (:version "process-protocol" "0.8.0") "process-backend-uiop" "cl-stack-pathlib" "bordeaux-threads")
+               (:version "process-protocol" "0.8.0") "process-backend-uiop" "cl-stack-pathlib" "log-protocol" "bordeaux-threads")
   :pathname "src"
   :components ((:file "launch"))
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
@@ -54,7 +57,8 @@
                (:version "audio-protocol" "0.2.0")
                (:version "process-protocol" "0.4.1")
                (:version "process-backend-uiop" "0.3.4")
-               "cl-stack-pathlib")
+               "cl-stack-pathlib"
+               "log-protocol")
   :properties (:cl-repo (:ci (:with ("browser-protocol/launch"))))
   :serial t
   :pathname "src/record"
@@ -114,7 +118,9 @@
                "process-protocol"
                "bordeaux-threads"
                (:version "rove" "0.15.1")
-               (:version "rove-fixtures" "0.1.2"))
+               (:version "rove-fixtures" "0.1.2")
+               "log-protocol"
+               "telemetry-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -131,6 +137,7 @@
                (:file "launch-test")
                (:file "disconnect-test")
                (:file "page-test")
+               (:file "observe-test")
                (:file "killed-lisp-test")
                ;; Defender edge cases: ids, events, navigate wait, JSON errors.
                (:file "cdp-events-test")

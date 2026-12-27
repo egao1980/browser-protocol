@@ -235,7 +235,11 @@ NIL NIL reason) when the frame cannot be kept."
       (loop while (recording-active-p recording)
             do (browser-protocol:pump-cdp-events backend :timeout interval))
     ;; Before ERROR: a disconnect is a BROWSER-ERROR too.
-    (browser-protocol:browser-disconnected () nil)
+    (browser-protocol:browser-disconnected (c)
+      (log-protocol:log-warn "recording ended: browser connection lost"
+                             :browser (browser-protocol:browser-disconnected-process-status c)
+                             :exit-code (browser-protocol:browser-disconnected-exit-code c)
+                             :close-code (browser-protocol:browser-disconnected-close-code c)))
     (error (c)
       (%with-recording-lock (recording)
         (setf (%recording-pump-condition recording) c)))))

@@ -89,6 +89,8 @@
    (events :initform '() :accessor %cdp-events
            :documentation "Events read so far, oldest first (at most
             *CDP-EVENT-BUFFER-LIMIT*). Replaced, never modified in place.")
+   (dropped-p :initform nil :accessor %cdp-dropped-p
+              :documentation "True once an event nobody took left the buffer (logged once).")
    (handlers :initform (make-hash-table :test 'equal) :accessor %cdp-handlers
              :documentation "Event method → list of ON-CDP-EVENT handlers.")
    (consumers :initform (make-hash-table :test 'equal) :accessor %cdp-consumers
@@ -277,8 +279,14 @@
     (unless consumed
       (let* ((events (append (%cdp-events backend) (list message)))
              (excess (- (length events) *cdp-event-buffer-limit*)))
-        (setf (%cdp-events backend)
-              (if (plusp excess) (nthcdr excess events) events))))
+        (progn
+          (when (and (plusp excess) (not (%cdp-dropped-p backend)))
+            (setf (%cdp-dropped-p backend) t)
+            (log-protocol:log-warn "browser event buffer full, the oldest are dropped"
+                                   :limit *cdp-event-buffer-limit*
+                                   :first (cdp-message-method (first events))))
+          (setf (%cdp-events backend)
+                (if (plusp excess) (nthcdr excess events) events)))))
     (when (%cdp-own-session-p backend message)
       (%cdp-track-document backend message))
     t)
@@ -366,23 +374,31 @@
                (let ((id (incf (cdp-next-id backend))))
                  (setf (gethash id replies) :waiting)
                  id)))
-         (cmd (encode-cdp-command id method params)))
+         (cmd (encode-cdp-command id method params))
+         (start (get-internal-real-time))
+         (ok nil))
     (when session-id
       (setf (gethash "sessionId" cmd) session-id))
     (unwind-protect
-        (progn
-          (bt2:with-lock-held ((%cdp-send-lock backend))
-            (funcall (cdp-send-fn backend) cmd))
-          (%cdp-reply-result
-           (%cdp-await backend
-                       (lambda ()
-                         (bt2:with-lock-held (lock)
-                           (let ((reply (gethash id replies)))
-                             (and (not (eq reply :waiting)) reply))))
-                       deadline limit method)
-           method))
+         (%with-span ("browser.command" "cdp.method" method)
+           (bt2:with-lock-held ((%cdp-send-lock backend))
+             (funcall (cdp-send-fn backend) cmd))
+           (multiple-value-prog1
+               (%cdp-reply-result
+                (%cdp-await backend
+                            (lambda ()
+                              (bt2:with-lock-held (lock)
+                                (let ((reply (gethash id replies)))
+                                  (and (not (eq reply :waiting)) reply))))
+                            deadline limit method)
+                method)
+             (setf ok t)))
       (bt2:with-lock-held (lock)
-        (remhash id replies)))))
+        (remhash id replies))
+      (log-protocol:log-debug "browser command"
+                              :method method :id id :ok ok
+                              :ms (round (* 1000 (- (get-internal-real-time) start))
+                                         internal-time-units-per-second)))))
 
 (defun %cdp-browser-call (backend method &optional params timeout)
   "CDP-CALL on the browser target: no sessionId."
@@ -636,43 +652,44 @@
      (t (> (%page-event-count backend names) baseline)))))
 
 (defmethod navigate ((backend cdp-browser-backend) url &key (wait-until :load) timeout)
-  (let* ((names (cond
-                 ((member wait-until '(nil :commit)) nil)
-                 ((cdr (assoc wait-until +navigate-wait-events+)))
-                 (t (error 'browser-error
-                           :url url :method "Page.navigate"
-                           :message (format nil "wait-until ~s: want :load, :domcontentloaded or :commit"
-                                            wait-until)))))
-         (limit (or timeout (cdp-timeout backend)))
-         (deadline (%deadline limit))
-         ;; Read so far, these are an earlier document's, or this one's once
-         ;; the wait is over: a later WAIT-FOR-CDP-EVENT wants the next one.
-         (stale '("Page.domContentEventFired" "Page.loadEventFired")))
-    (when names
-      (%ensure-page-events backend)
-      (%cdp-forget-events backend stale))
-    (let* ((result (%cdp-command backend "Page.navigate" (%ht "url" url)
-                                 (cdp-session-id backend) limit))
-           (error-text (%jget result "errorText"))
-           (loader (%jget result "loaderId"))
-           (baseline (%page-event-count backend names)))
-      (when (and (stringp error-text) (plusp (length error-text)))
-        (error 'browser-error
-               :url url :method "Page.navigate"
-               :message (format nil "navigation to ~a failed: ~a" url error-text)))
-      ;; No loaderId: a same-document navigation (#fragment) fires no load event.
-      (when (and names (stringp loader) (not (%jget result "isDownload")))
-        (handler-case
-            (%cdp-await backend
-                        (lambda () (%navigation-done-p backend loader names baseline))
-                        deadline limit "Page.navigate")
-          (browser-timeout (c)
-            (error 'browser-timeout
-                   :url url :method "Page.navigate" :limit limit :cause c
-                   :message (format nil "~a: its document fired no ~a within ~as"
-                                    url (first names) limit))))
+  (%with-span ("browser.navigate" "url.full" (%log-url url))
+    (let* ((names (cond
+                    ((member wait-until '(nil :commit)) nil)
+                    ((cdr (assoc wait-until +navigate-wait-events+)))
+                    (t (error 'browser-error
+                              :url url :method "Page.navigate"
+                              :message (format nil "wait-until ~s: want :load, :domcontentloaded or :commit"
+                                               wait-until)))))
+           (limit (or timeout (cdp-timeout backend)))
+           (deadline (%deadline limit))
+           ;; Read so far, these are an earlier document's, or this one's once
+           ;; the wait is over: a later WAIT-FOR-CDP-EVENT wants the next one.
+           (stale '("Page.domContentEventFired" "Page.loadEventFired")))
+      (when names
+        (%ensure-page-events backend)
         (%cdp-forget-events backend stale))
-      url)))
+      (let* ((result (%cdp-command backend "Page.navigate" (%ht "url" url)
+                                   (cdp-session-id backend) limit))
+             (error-text (%jget result "errorText"))
+             (loader (%jget result "loaderId"))
+             (baseline (%page-event-count backend names)))
+        (when (and (stringp error-text) (plusp (length error-text)))
+          (error 'browser-error
+                 :url url :method "Page.navigate"
+                 :message (format nil "navigation to ~a failed: ~a" url error-text)))
+        ;; No loaderId: a same-document navigation (#fragment) fires no load event.
+        (when (and names (stringp loader) (not (%jget result "isDownload")))
+          (handler-case
+              (%cdp-await backend
+                          (lambda () (%navigation-done-p backend loader names baseline))
+                          deadline limit "Page.navigate")
+            (browser-timeout (c)
+              (error 'browser-timeout
+                     :url url :method "Page.navigate" :limit limit :cause c
+                     :message (format nil "~a: its document fired no ~a within ~as"
+                                      url (first names) limit))))
+          (%cdp-forget-events backend stale))
+        url))))
 
 (defmethod dom-snapshot ((backend cdp-browser-backend))
   (%evaluate backend "document.documentElement.outerHTML"))
