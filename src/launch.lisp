@@ -201,7 +201,7 @@
                                :transport :http/1.1)
                  (ws-protocol:ws-error (c)
                    (error 'browser-disconnected
-                          :url ws-url :cause c
+                          :url ws-url :cause c :log-tail (%log-tail backend)
                           :message (format nil "cannot open ~a: ~a" ws-url c))))))
     (ws:on conn :message
            (lambda (message)
@@ -293,9 +293,11 @@
     (ensure-directories-exist dir)
     dir))
 
-(defun %devtools-ws-url (profile process timeout log)
-  "Poll PROFILE/DevToolsActivePort (port, then the browser websocket path)."
-  (let ((file (merge-pathnames "DevToolsActivePort" profile))
+(defun %devtools-ws-url (backend timeout)
+  "Poll DevToolsActivePort (port, then the browser websocket path) in BACKEND's
+   profile."
+  (let ((file (merge-pathnames "DevToolsActivePort" (chrome-browser-profile backend)))
+        (process (chrome-browser-process backend))
         (deadline (%deadline timeout)))
     (loop
       (let ((lines (and (probe-file file)
@@ -308,14 +310,15 @@
               (return (format nil "ws://127.0.0.1:~d~a" port (second lines)))))))
       (unless (stack-process:alive-p process)
         (error 'browser-error
-               :message (format nil "the browser exited (code ~a) before DevTools was ready; see ~a"
-                                (stack-process:exit-code process) (uiop:native-namestring log))))
+               :log-tail (%log-tail backend)
+               :message (format nil "the browser exited (code ~a) before DevTools was ready"
+                                (stack-process:exit-code process))))
       (let ((left (%seconds-left deadline)))
         (when (and left (<= left 0))
           (error 'browser-timeout
                  :limit timeout
-                 :message (format nil "no DevToolsActivePort within ~as; see ~a"
-                                  timeout (uiop:native-namestring log)))))
+                 :log-tail (%log-tail backend)
+                 :message (format nil "no DevToolsActivePort within ~as" timeout))))
       (sleep 0.05))))
 
 (defun launch-browser (&key executable browser (headless t) args user-data-dir
@@ -376,8 +379,7 @@
            (%register-launched backend)
            (%start-watchdog backend)
            (%connect-backend backend
-                             (%devtools-ws-url profile (chrome-browser-process backend)
-                                               timeout log)
+                             (%devtools-ws-url backend timeout)
                              ws-backend)
            (setf done t)
            backend)

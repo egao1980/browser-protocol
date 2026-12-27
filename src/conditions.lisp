@@ -23,7 +23,8 @@
   (:report (lambda (c s)
              (format s "browser timeout~@[ (~as)~]~@[: ~a~]"
                      (browser-timeout-limit c)
-                     (browser-error-message c)))))
+                     (browser-error-message c))
+             (%report-log-tail c s))))
 
 (define-condition browser-disconnected (browser-error)
   ((close-code :initarg :close-code :reader browser-disconnected-close-code :initform nil

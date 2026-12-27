@@ -126,6 +126,31 @@
         (ok (eql before (client-width))
             (format nil "selector screenshot keeps clientWidth ~a (was ~a)" (client-width) before))))))
 
+(defun %start-stand-in (script &rest options)
+  "LAUNCH-BROWSER with an sh SCRIPT in place of the browser. → the
+   BROWSER-ERROR it signals, or NIL."
+  (uiop:with-temporary-file (:stream s :pathname exe :prefix "fake-chrome")
+    (format s "#!/bin/sh~%~a~%" script)
+    :close-stream
+    (uiop:run-program (list "chmod" "+x" (uiop:native-namestring exe)))
+    (handler-case (progn (apply #'browser-protocol:launch-browser
+                                :executable (uiop:native-namestring exe) options)
+                    nil)
+      (browser-protocol:browser-error (c) c))))
+
+(deftest failed-start-says-what-the-browser-wrote
+  ;; #38: the log itself goes with the temporary directory.
+  (if (uiop:os-windows-p)
+      (skip "stand-in executable is a shell script")
+      (let ((exited (%start-stand-in "echo 'libnss3.so missing' >&2; exit 127"))
+            (silent (%start-stand-in "echo 'still thinking'; sleep 30" :timeout 1)))
+        (ok (equal "libnss3.so missing" (browser-protocol:browser-error-log-tail exited)))
+        (ok (search "exited (code 127)" (princ-to-string exited)))
+        (ok (search "libnss3.so missing" (princ-to-string exited)))
+        (ok (not (search "chrome.log" (princ-to-string exited))) "names no deleted file")
+        (ok (typep silent 'browser-protocol:browser-timeout))
+        (ok (search "still thinking" (princ-to-string silent))))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.
