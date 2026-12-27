@@ -167,8 +167,6 @@ for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick'])
       (ok (equal "click,b,true,0" (car (last (seen)))) "by its text, scrolled into view")
       (browser-protocol:click-element b "#a" :count 2)
       (ok (member "dblclick,a,true,0" (seen) :test #'equal))
-      (browser-protocol:click-element b "#a" :button :middle)
-      (ok (member "auxclick,a,true,1" (seen) :test #'equal))
       (ok (search "no element" (message "#none")))
       (ok (search "not shown" (message "#hidden")))
       (ok (search "covered by <div id=\"over\"" (message "#under")))
@@ -179,6 +177,17 @@ for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick'])
     (let ((b (browser-protocol:make-mock-browser-backend)))
       (browser-protocol:click-element b "#go")
       (ok (eql 1 (length (browser-protocol:mock-browser-clicks b)))))))
+
+(deftest click-element-with-the-middle-button
+  ;; A page that fits: on Windows a middle click on one that scrolls starts
+  ;; Chrome's autoscroll instead, which also eats the next click.
+  (with-real-browser (b)
+    (browser-protocol:navigate
+     b (%html "<button id=a>A</button><script>
+seen = []; document.addEventListener('auxclick', e => seen.push([e.target.id, e.isTrusted, e.button].join()));
+</script>"))
+    (browser-protocol:click-element b "#a" :button :middle)
+    (ok (equal '("a,true,1") (coerce (browser-protocol:eval-js b "seen") 'list)))))
 
 ;;; --- typing (#39) ----------------------------------------------------------
 

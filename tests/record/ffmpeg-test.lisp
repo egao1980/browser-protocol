@@ -7,7 +7,7 @@
   (uiop:native-namestring (merge-pathnames (merge-pathnames p) (uiop:getcwd))))
 
 (deftest ffmpeg-arguments-video-only
-  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
+  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
                    "-f" "concat" "-safe" "0" "-reinit_filter" "0" "-i" (%abs "/tmp/r/video.ffconcat")
                    "-vf" "scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p"
                    "-r" "30" "-fps_mode" "cfr" "-frames:v" "91"
@@ -16,7 +16,7 @@
              (rec:ffmpeg-arguments #p"/tmp/r/video.ffconcat" "/tmp/out/page.mp4" :slots 91))))
 
 (deftest ffmpeg-arguments-with-audio
-  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
+  (ok (equal (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
                    "-f" "concat" "-safe" "0" "-reinit_filter" "0" "-i" (%abs "/tmp/r/video.ffconcat")
                    "-i" (%abs "/tmp/r/audio.wav") "-map" "0:v:0" "-map" "1:a:0"
                    "-vf" "scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p"

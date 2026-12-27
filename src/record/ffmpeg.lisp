@@ -15,7 +15,7 @@
 ;;;;   (uiop:native-namestring (merge-pathnames (merge-pathnames p)
 ;;;;   (uiop:getcwd))). FPS and SLOTS
 ;;;;   are positive integers (else TYPE-ERROR), written in decimal. Exactly:
-;;;;     -nostdin -hide_banner -loglevel error -xerror -y
+;;;;     -nostdin -hide_banner -loglevel error -xerror -max_error_rate 0 -y
 ;;;;     -f concat -safe 0 -reinit_filter 0 -i <concat-file>
 ;;;;     -i <audio-file> -map 0:v:0 -map 1:a:0          (only with AUDIO-FILE)
 ;;;;     -vf scale=trunc(iw/2)*2:trunc(ih/2)*2:eval=init:out_range=tv,format=yuv420p
@@ -24,7 +24,8 @@
 ;;;;     -c:a aac -b:a 128k                             (only with AUDIO-FILE)
 ;;;;     -movflags +faststart <output>
 ;;;;   one string per word. So: a frame ffmpeg cannot decode fails the run
-;;;;   (-xerror; without it ffmpeg skips the frame and exits 0); H.264 in
+;;;;   (-xerror; ffmpeg 6.1 still skips a bad JPEG and exits 0 with it, and
+;;;;   fails at the end with -max_error_rate 0); H.264 in
 ;;;;   yuv420p with limited range; the size of
 ;;;;   the first frame rounded down to even numbers, and frames of another size
 ;;;;   (a viewport change) scaled to it (-reinit_filter 0 with eval=init keeps
@@ -67,7 +68,7 @@
   "The ffmpeg command line WRITE-VIDEO runs, after the program (file header)."
   (check-type fps (integer 1))
   (check-type slots (integer 1))
-  (append (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-y"
+  (append (list "-nostdin" "-hide_banner" "-loglevel" "error" "-xerror" "-max_error_rate" "0" "-y"
                 "-f" "concat" "-safe" "0" "-reinit_filter" "0"
                 "-i" (%absolute-native concat-file))
           (when audio-file
