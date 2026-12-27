@@ -27,7 +27,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("browser-protocol" "ws-protocol" "ws-backend-websocket-driver"
-               (:version "process-protocol" "0.8.0") "process-backend-uiop" "bordeaux-threads")
+               (:version "process-protocol" "0.8.0") "process-backend-uiop" "cl-stack-pathlib" "bordeaux-threads")
   :pathname "src"
   :components ((:file "launch"))
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
@@ -53,7 +53,8 @@
   :depends-on ("browser-protocol" "json-protocol" "encoding-protocol" "bordeaux-threads"
                (:version "audio-protocol" "0.2.0")
                (:version "process-protocol" "0.4.1")
-               (:version "process-backend-uiop" "0.3.4"))
+               (:version "process-backend-uiop" "0.3.4")
+               "cl-stack-pathlib")
   :properties (:cl-repo (:ci (:with ("browser-protocol/launch"))))
   :serial t
   :pathname "src/record"

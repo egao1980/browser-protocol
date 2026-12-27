@@ -52,6 +52,13 @@
                                   :samples (make-array 6 :element-type 'single-float
                                                          :initial-element 0.0))))))
 
+(deftest temporary-directory-is-private
+  (if (uiop:os-windows-p)
+      (skip "no POSIX modes here")
+      (with-made-recording (r)
+        (let ((mode (%run "ls" "-ld" (uiop:native-namestring (rec:recording-directory r)))))
+          (ok (uiop:string-prefix-p "drwx------" mode) mode)))))
+
 (deftest discard-deletes-a-temporary-directory
   (let* ((r (rec:make-recording))
          (dir (rec:recording-directory r)))

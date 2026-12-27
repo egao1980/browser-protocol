@@ -280,21 +280,21 @@
   (%connect-backend (make-instance 'chrome-browser-backend :timeout timeout)
                     ws-url ws-backend))
 
-(defun %root-p ()
-  (and (not (uiop:os-windows-p))
-       (handler-case (string= "0" (string-trim '(#\Newline)
-                                               (nth-value 1 (stack-process:run '("id" "-u")
-                                                                               :output :string))))
-         (stack-process:process-error () nil))))
+(defvar *root-p* :unknown
+  "%ROOT-P's answer; :UNKNOWN again in a dumped image.")
 
-(defun %temporary-directory ()
-  (let ((dir (uiop:ensure-directory-pathname
-              (merge-pathnames (format nil "browser-protocol-~36r-~36r"
-                                       (get-universal-time)
-                                       (random (expt 36 6) (make-random-state t)))
-                               (uiop:temporary-directory)))))
-    (ensure-directories-exist dir)
-    dir))
+(defun %root-p ()
+  "True when this process runs as root. Asked once: starting a program takes
+   0.1 s in a large image."
+  (when (eq *root-p* :unknown)
+    (setf *root-p*
+          (and (not (uiop:os-windows-p))
+               (handler-case
+                   (string= "0" (string-trim '(#\Newline)
+                                             (nth-value 1 (stack-process:run '("id" "-u")
+                                                                             :output :string))))
+                 (stack-process:process-error () nil)))))
+  *root-p*)
 
 (defun %devtools-ws-url (backend timeout)
   "Poll DevToolsActivePort (port, then the browser websocket path) in BACKEND's
@@ -342,7 +342,8 @@
                   (error 'browser-error
                          :message (format nil "no ~:[Chrome / Chromium / Edge~;~:*~(~a~)~] found~@[ (installed: ~{~(~a~)~^, ~})~]: pass :executable or set CHROME_PATH"
                                           browser (mapcar #'car (installed-browsers))))))
-         (run-dir (%temporary-directory))
+         (run-dir (cl-stack-pathlib:path-pathname
+                   (cl-stack-pathlib:make-temp-directory :prefix "browser-protocol-")))
          (profile (uiop:ensure-directory-pathname
                    (or user-data-dir (merge-pathnames "profile/" run-dir))))
          (log (merge-pathnames +chrome-log-name+ run-dir))
@@ -408,6 +409,7 @@
 (defun %close-launched-browsers ()
   "Exit / image-dump hook: stop every launched browser still running (its
    whole process group, no Browser.close) and delete its temporary files."
+  (setf *root-p* :unknown)
   (let ((backends (bt2:with-lock-held (*launched-browsers-lock*)
                     (shiftf *launched-browsers* '()))))
     (dolist (backend backends)

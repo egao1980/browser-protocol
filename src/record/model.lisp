@@ -249,26 +249,14 @@
                      a))
                frames)))))
 
-(defun %make-temporary-directory ()
-  "A fresh, empty directory under the system's temporary directory."
-  (let ((random (make-random-state t)))
-    (loop
-      (let ((dir (uiop:ensure-directory-pathname
-                  (merge-pathnames (format nil "browser-protocol-recording-~36r-~36r"
-                                           (get-universal-time)
-                                           (random (expt 36 8) random))
-                                   (uiop:temporary-directory)))))
-        (unless (probe-file dir)
-          (ensure-directories-exist dir)
-          (return dir))))))
-
 (defun %recording-directory-for (directory)
   "(values directory temporary-p) for a recording given DIRECTORY (or NIL)."
   (if directory
       (let ((dir (uiop:ensure-directory-pathname directory)))
         (ensure-directories-exist dir)
         (values dir nil))
-      (values (%make-temporary-directory) t)))
+      (values (cl-stack-pathlib:path-pathname
+               (cl-stack-pathlib:make-temp-directory :prefix "browser-protocol-recording-")) t)))
 
 (defun make-recording (&key directory frames)
   "A recording that is not active, has no backend and holds FRAMES (model.lisp)."

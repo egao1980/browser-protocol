@@ -160,6 +160,14 @@
         (ok (eq root (browser-protocol::%root-p)))
         (ok (eq root (and (search "--no-sandbox" argv) t))))))
 
+(deftest run-directory-is-private
+  ;; #42: the log and the profile; the system's temporary directory may be shared.
+  (if (uiop:os-windows-p)
+      (skip "no POSIX modes here")
+      (let ((mode (browser-protocol:browser-error-log-tail
+                   (%start-stand-in "for a; do case $a in --user-data-dir=*) ls -ld \"${a#*=}/..\";; esac; done"))))
+        (ok (uiop:string-prefix-p "drwx------" mode) mode))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.
