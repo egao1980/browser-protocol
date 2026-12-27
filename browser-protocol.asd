@@ -37,7 +37,7 @@
   :description "capability-protocol :world adapter over browser-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("browser-protocol" "capability-protocol")
+  :depends-on ("browser-protocol" (:version "capability-protocol" "0.6.0"))
   :serial t
   :pathname "src/capability"
   :components ((:file "adapter"))

@@ -1,7 +1,7 @@
 (in-package #:browser-protocol)
 
-;;; :world projection. capability-protocol 0.2.1 has no :browser vocab —
-;;; extend a live :world catalogue when the slot is writable, else a blackboard.
+;;; :world projection. capability-protocol's :world has no :browser (0.6.0):
+;;; MAKE-BROWSER-CATALOGUE is a catalogue with it added.
 
 (defclass browser-adapter (capability-protocol:capability)
   ((backend :initarg :backend :accessor browser-adapter-backend :initform nil))
@@ -78,39 +78,15 @@
                 :max-steps max-steps
                 :screenshot screenshot))
 
-(defun %try-extend-world-vocab (cat)
-  (unless (member :browser (capability-protocol:catalogue-defined-names cat))
-    (handler-case
-        (setf (slot-value cat 'capability-protocol::defined-names)
-              (append (capability-protocol:catalogue-defined-names cat)
-                      (list :browser)))
-      (error () nil)))
-  cat)
-
-(defun %register-on-world (adapter)
-  (let ((cat (%try-extend-world-vocab
-              (capability-protocol:make-catalogue :world))))
-    (handler-case
-        (progn
-          (capability-protocol:register-capability cat adapter)
-          cat)
-      (capability-protocol:unknown-capability ()
-        nil)
-      (capability-protocol:capability-error ()
-        nil))))
-
 (defun make-browser-catalogue (&optional backend)
-  "Live :world catalogue (or blackboard) with a BROWSER-ADAPTER registered."
-  (let ((adapter (make-browser-adapter :backend backend)))
-    (or (and (find-package :capability-protocol)
-             (capability-protocol:find-catalogue :world)
-             (or (when (capability-protocol:catalogue-defines-p :world :browser)
-                   (let ((cat (capability-protocol:make-catalogue :world)))
-                     (capability-protocol:register-capability cat adapter)
-                     cat))
-                 (%register-on-world adapter)))
-        (register-browser-backend
-         (blackboard-protocol:make-blackboard) backend))))
+  "A live :world catalogue that also defines :browser, with a BROWSER-ADAPTER
+   for BACKEND registered."
+  (let ((world (capability-protocol:make-catalogue :world)))
+    (register-browser-backend
+     (capability-protocol:make-capability-catalogue
+      :name :world
+      :defined-names (adjoin :browser (capability-protocol:catalogue-defined-names world)))
+     backend)))
 
 (defun register-browser-backend (host &optional backend)
   "Register a browser adapter for BACKEND on HOST (catalogue or blackboard)."
