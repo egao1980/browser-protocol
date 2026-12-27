@@ -1,5 +1,5 @@
 (defsystem "browser-protocol"
-  :version "0.4.5"
+  :version "0.5.0"
   :description "CLOS browser protocol for cl-stack (CDP client + computer-use loop)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,7 +21,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/launch"
-  :version "0.4.3"
+  :version "0.5.0"
   :description "Launch / connect Chrome, Chromium or Edge over CDP (ws-protocol + process-protocol)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/capability"
-  :version "0.4.3"
+  :version "0.5.0"
   :description "capability-protocol :world adapter over browser-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -43,7 +43,7 @@
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
 
 (defsystem "browser-protocol/record"
-  :version "0.4.3"
+  :version "0.5.0"
   :description "Record what a browser page shows and plays into one MP4: CDP screencast frames at a constant frame rate, the page's Web Audio through an injected tap (strict CSP pages included), external WAV clips, mixed with audio-protocol and muxed (H.264 + AAC) by ffmpeg through process-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -67,6 +67,8 @@
   :in-order-to ((test-op (test-op "browser-protocol/record/tests"))))
 
 (defsystem "browser-protocol/record/tests"
+  :version
+  "0.5.0"
   :depends-on ("browser-protocol/record"
                "browser-protocol/launch"
                (:version "audio-protocol" "0.2.0")
@@ -100,6 +102,8 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "browser-protocol/tests"
+  :version
+  "0.5.0"
   :depends-on ("browser-protocol"
                "browser-protocol/capability"
                "browser-protocol/launch"
@@ -112,6 +116,7 @@
   :pathname "tests"
   :serial t
   :components ((:file "package")
+               (:file "version-test")
                (:file "protocol-test")
                (:file "cdp-test")
                (:file "computer-use-test")
