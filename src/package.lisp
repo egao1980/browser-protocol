@@ -150,6 +150,7 @@
            #:browser-disconnected-close-code
            #:browser-disconnected-close-reason
            #:browser-disconnected-process-status
-           #:browser-disconnected-exit-code))
+           #:browser-disconnected-exit-code
+           #:computer-use-step-turns))
 
 (in-package #:browser-protocol)

@@ -148,7 +148,7 @@ Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operatio
 
 `browser-disconnected` says why (0.5.0): `browser-disconnected-process-status` is `:exited` (with `browser-disconnected-exit-code`), `:running` (only the connection ended) or `nil` (not a browser `launch-browser` started); `browser-disconnected-close-code` / `-close-reason` come from the websocket's Close frame; `browser-error-log-tail` has the last lines the browser wrote. The report prints all of it.
 
-`:world` catalogue does not yet intern `:browser` (capability-protocol 0.2.1). The capability subsystem registers an adapter on a live `:world` catalogue when the vocab can be extended, otherwise on a blackboard:
+capability-protocol's `:world` has no `:browser`. `make-browser-catalogue` of the capability subsystem is a `:world` catalogue with it added and an adapter registered:
 
 ```lisp
 (asdf:load-system "browser-protocol/capability")
@@ -159,7 +159,7 @@ Conditions: `browser-error`, `browser-timeout`, `browser-disconnected`. Operatio
    'stack-browser:navigate "https://ex.test"))
 ```
 
-Computer-use tools: `click`, `type`, `scroll`, `navigate`, `done`. Image *input* wire encoding lives in `llm-protocol-openai` / `llm-protocol-anthropic` (`encode-image-part`). Image generation is out of scope.
+Computer-use tools: `click`, `type`, `scroll`, `navigate`, `done`. `computer-use-loop` keeps the conversation (0.5.0): each step sees the earlier calls and their results, and the newest screenshot only. Bad arguments, an unknown action or a `browser-error` become an error result the model can answer (`:error` in `computer-use-step-actions`); `browser-disconnected` ends the loop. With `computer-use-step`, pass the last step's `computer-use-step-turns` as `:turns`. Image *input* wire encoding lives in `llm-protocol-openai` / `llm-protocol-anthropic` (`encode-image-part`). Image generation is out of scope.
 
 ## License
 
