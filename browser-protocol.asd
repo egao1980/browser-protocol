@@ -128,6 +128,7 @@
                (:file "fake-ws")
                (:file "launch-test")
                (:file "disconnect-test")
+               (:file "killed-lisp-test")
                ;; Defender edge cases: ids, events, navigate wait, JSON errors.
                (:file "cdp-events-test")
                (:file "cdp-reentrancy-test")

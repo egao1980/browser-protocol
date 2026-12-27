@@ -10,8 +10,8 @@
 ;;; target: one socket, page commands carry the sessionId. CLOSE-BROWSER sends
 ;;; Browser.close, stops the process tree and deletes the temporary files.
 ;;; A launched browser still open when the image exits (or dumps itself) is
-;;; stopped and its files deleted by an exit hook (#7). A Lisp that dies
-;;; without running exit hooks (SIGKILL) still leaves it behind.
+;;; stopped and its files deleted by an exit hook (#7), and by a watchdog
+;;; process when the Lisp dies without running exit hooks (SIGKILL, #21).
 
 (defparameter *browser-executable-candidates*
   '("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -112,6 +112,8 @@
             :documentation "The --user-data-dir.")
    (run-directory :initarg :run-directory :initform nil :accessor %chrome-run-directory
                   :documentation "Temporary directory (profile, log) removed on close.")
+   (watchdog :initform nil :accessor %chrome-watchdog
+             :documentation "Process handle of %START-WATCHDOG's process.")
    (target-id :initform nil :accessor chrome-browser-target-id))
   (:documentation
    "CDP over a websocket to Chrome / Chromium / Edge. From LAUNCH-BROWSER
@@ -345,6 +347,7 @@
                             :cause c
                             :message (format nil "cannot start ~a: ~a" exe c)))))
            (%register-launched backend)
+           (%start-watchdog backend)
            (%connect-backend backend
                              (%devtools-ws-url profile (chrome-browser-process backend)
                                                timeout log)
@@ -353,7 +356,8 @@
            backend)
       (unless done
         (%stop-browser-process backend)
-        (%remove-run-directory backend)))))
+        (%remove-run-directory backend)
+        (%stop-watchdog backend)))))
 
 (defvar *launched-browsers* '()
   "CHROME-BROWSER-BACKENDs LAUNCH-BROWSER started and CLOSE-BROWSER has not
@@ -376,13 +380,59 @@
                     (shiftf *launched-browsers* '()))))
     (dolist (backend backends)
       (ignore-errors (%stop-browser-process backend :grace 0))
-      (ignore-errors (%remove-run-directory backend)))))
+      (ignore-errors (%remove-run-directory backend))
+      (ignore-errors (%stop-watchdog backend)))))
 
 ;;; process-protocol's exit hooks cover SBCL, CCL, ECL and ABCL.
 (when (stack-process:exit-hooks-supported-p)
   (stack-process:add-exit-hook '%close-launched-browsers))
 ;;; A process handle does not survive SAVE-LISP-AND-DIE.
 (uiop:register-image-dump-hook '%close-launched-browsers)
+
+;;; A Lisp killed with SIGKILL runs no exit hook (#21). The watchdog reads its
+;;; standard input, a pipe only this Lisp writes to. The line DONE: the
+;;; browser was closed. End of file: the Lisp is gone.
+
+(defparameter +unix-watchdog+
+  "trap '' HUP INT TERM
+read -r line && exit 0
+kill -s KILL -- \"-$1\" 2>/dev/null
+rm -rf -- \"$2\" 2>/dev/null || { sleep 1; rm -rf -- \"$2\"; }"
+  "sh script; $1: the browser's process group, $2: the run directory.")
+
+(defparameter +windows-watchdog+
+  "set /p x= || (taskkill /T /F /PID %BROWSER_PID% & ping -n 3 127.0.0.1 & rmdir /s /q %BROWSER_RUN_DIRECTORY%)"
+  "cmd line: the same.")
+
+(defun %start-watchdog (backend)
+  "Start the process that stops BACKEND's browser and deletes its temporary
+   files when this Lisp dies without doing it."
+  (let ((pid (stack-process:pid (chrome-browser-process backend)))
+        (dir (string-right-trim "/\\" (uiop:native-namestring (%chrome-run-directory backend)))))
+    (when pid
+      (setf (%chrome-watchdog backend)
+            (handler-case
+                (if (uiop:os-windows-p)
+                    (stack-process:launch (list "cmd" "/d" "/c" +windows-watchdog+)
+                                          :output nil :error-output nil
+                                          :env `(("BROWSER_PID" . ,(princ-to-string pid))
+                                                 ("BROWSER_RUN_DIRECTORY" . ,(format nil "\"~a\"" dir))))
+                    (stack-process:launch (list "/bin/sh" "-c" +unix-watchdog+ "browser-watchdog"
+                                                (princ-to-string pid) dir)
+                                          :output nil :error-output nil :process-group t))
+              ;; The browser works without it.
+              (stack-process:process-error () nil))))))
+
+(defun %stop-watchdog (backend)
+  (let ((watchdog (shiftf (%chrome-watchdog backend) nil)))
+    (when watchdog
+      (handler-case
+          (let ((in (stack-process:stdin watchdog)))
+            (write-line "done" in)
+            (close in))
+        (stream-error () nil))
+      (handler-case (stack-process:wait watchdog :timeout 5)
+        (stack-process:process-error () nil)))))
 
 (defun %stop-browser-process (backend &key (grace 5))
   "Wait up to GRACE seconds for the browser to exit, then stop its whole
@@ -435,6 +485,7 @@
     (%close-transport backend)
     (%stop-browser-process backend)
     (%remove-run-directory backend)
+    (%stop-watchdog backend)
     (setf (cdp-connected-p backend) nil))
   t)
 
