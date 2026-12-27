@@ -546,13 +546,14 @@
         (%jget details "text")
         "exception")))
 
-(defun %evaluate (backend expression)
+(defun %evaluate (backend expression &optional timeout)
   "Runtime.evaluate EXPRESSION (returnByValue) on BACKEND's page. → the
    value (%REMOTE-OBJECT-VALUE). A JavaScript exception signals
    BROWSER-ERROR with its text (Playwright's evaluate raises too)."
-  (let* ((reply (cdp-call backend "Runtime.evaluate"
-                          (%ht "expression" expression "returnByValue" t
-                               "awaitPromise" t)))
+  (let* ((reply (%cdp-command backend "Runtime.evaluate"
+                              (%ht "expression" expression "returnByValue" t
+                                   "awaitPromise" t)
+                              (cdp-session-id backend) timeout))
          (details (%jget reply "exceptionDetails")))
     (when details
       (error 'browser-error

@@ -16,6 +16,7 @@
                (:file "conditions")
                (:file "protocol")
                (:file "cdp")
+               (:file "page")
                (:file "mock")
                (:file "computer-use"))
   :in-order-to ((test-op (test-op "browser-protocol/tests"))))
@@ -128,6 +129,7 @@
                (:file "fake-ws")
                (:file "launch-test")
                (:file "disconnect-test")
+               (:file "page-test")
                (:file "killed-lisp-test")
                ;; Defender edge cases: ids, events, navigate wait, JSON errors.
                (:file "cdp-events-test")

@@ -50,6 +50,26 @@ JSON goes through [`json-protocol`](https://github.com/egao1980/json-protocol) (
 
 `screenshot` (0.4.2, #23) restores the root scrollbar and layout after a `:full-page`, `:clip` or `:selector` shot: Chrome's `captureBeyondViewport` hides scrollbars and leaves the layout scrollbar-less unless it is laid out again, so when the layout viewport grows the backend sends a one-pixel device-metrics override and clears it. The capture's temporary layout (and that restore) can fire page `resize` events; the final layout is the one from before the call.
 
+## Page tests (0.5.0)
+
+```lisp
+(stack-browser:installed-browsers)                       ; => ((:chrome . "/Applications/…") (:edge . "…"))
+(stack-browser:with-browser (b :browser :edge)           ; by name; the default is the first installed
+  (stack-browser:with-page-log (log b)                   ; start it before navigate
+    (stack-browser:navigate b "http://127.0.0.1:8080/")
+    (stack-browser:wait-for b "document.querySelector('#ready')") ; a JS expression until it is true
+    (stack-browser:click-element b "button" :text "Save") ; a real mouse click
+    (stack-browser:type-text b "Ada" :selector "#name")
+    (stack-browser:wait-for b (lambda () (stack-browser:page-log-requests log)) :timeout 5)
+    (stack-browser:page-log-errors log)                  ; uncaught errors: page-error-text / -url / -line
+    (stack-browser:page-log-console log)                 ; console-message-level / -text / -url / -line
+    (mapcar #'stack-browser:network-request-url (stack-browser:page-log-requests log))))
+```
+
+- `wait-for`: a JavaScript expression until its value is true, or a function until it returns true; → the value. A `browser-error` on the way counts as "not yet"; past `:timeout` it is a `browser-timeout` whose `browser-error-cause` is the last one.
+- `start-page-log` / `stop-page-log` / `with-page-log`: console messages (Chrome's own too: failed loads, Content-Security-Policy violations), uncaught errors and network requests (`network-request-url` `-method` `-type` `-status` `-error`; a redirect is its own request, WebSockets are included) of the page, across navigations. Requests of other targets (a worker, an out-of-process iframe) are not seen.
+- `click-element`: scrolls the element into view and clicks its middle with the mouse, so the page gets trusted events (`click :selector` calls the element's `click()`). `:text`, `:button`, `:count`; an element that is missing, not shown or covered is a `browser-error` (`:force t` clicks anyway).
+
 **Plist params.** `cdp-call` params may be a hash-table, plist or alist. A key spelled as Lisp code is camelCased (`:request-id` → `requestId`, `:url-pattern` → `urlPattern`); a key with lowercase letters keeps them (`:|requestId|`); strings stay as they are. Plists nest, also inside lists and vectors: `(cdp-call b "Fetch.enable" (list :patterns (vector (list :url-pattern "*"))))`.
 
 **Replies and events.** `cdp-call` sends a command and returns the result of the reply with its id. Whoever reads the transport files what it reads: a reply goes to the command waiting for that id (a reply to an abandoned command is dropped), an event goes to a buffer (`*cdp-event-buffer-limit*`, default 1000) and then to its `on-cdp-event` handlers (`(on-cdp-event b "Network.requestWillBeSent" (lambda (params) …))`, removed with `off-cdp-event`). `wait-for-cdp-event` takes its event from that buffer. A handler given with `:consume t` (or a predicate on the params) keeps its events out of the buffer: for streams only it wants, like screencast frames. `pump-cdp-events` reads and dispatches for `:timeout` seconds while there is no command to send; call it in a loop on a thread of its own for a steady reader. Handlers then run on that thread, which sees global values of specials only. One thread reads at a time; other threads wait until it files something, each until its own deadline. Handlers run on the reading thread with no lock held, so a handler may send commands itself (Playwright's `page.route` + `route.continue_()` is a `Fetch.requestPaused` handler that calls `Fetch.continueRequest`): replies and events it reads still reach the commands and waits they belong to, and several threads can share one backend. An error from a handler propagates from the call that read the event. `*cdp-receive-timeout*` is bound around each `recv-fn` call so a custom transport can time out; `recv-fn` returning `NIL` means the transport closed (`browser-disconnected`).

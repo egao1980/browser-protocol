@@ -41,14 +41,39 @@
           when found
             return found)))
 
-(defun find-browser-executable ()
-  "Chrome, Chromium or Edge: $CHROME_PATH, then *BROWSER-EXECUTABLE-CANDIDATES*,
-   then *BROWSER-EXECUTABLE-NAMES* on PATH. → native namestring, or NIL."
-  (let* ((env (uiop:getenv "CHROME_PATH"))
-         (found (or (and env (plusp (length env)) (probe-file env))
-                    (some #'probe-file *browser-executable-candidates*)
-                    (some #'%on-path *browser-executable-names*))))
-    (and found (uiop:native-namestring found))))
+(defun %browser-name (program)
+  "The browser PROGRAM (a path or a program name) is, or NIL."
+  (let ((name (string-downcase (or (pathname-name (uiop:parse-native-namestring program)) ""))))
+    (loop for (part browser) in '(("canary" :chrome-canary) ("edge" :edge)
+                                  ("chromium" :chromium) ("chrome" :chrome))
+          when (search part name)
+            return browser)))
+
+(defun installed-browsers ()
+  "The browsers LAUNCH-BROWSER can start, best first: a list of (NAME . PROGRAM),
+   NAME :CHROME, :CHROMIUM, :CHROME-CANARY, :EDGE or NIL (another program in
+   $CHROME_PATH), PROGRAM a native namestring. Looks at $CHROME_PATH, then
+   *BROWSER-EXECUTABLE-CANDIDATES*, then *BROWSER-EXECUTABLE-NAMES* on PATH."
+  (let ((found '())
+        (env (uiop:getenv "CHROME_PATH")))
+    (flet ((add (program file)
+             (when file
+               (let ((native (uiop:native-namestring file)))
+                 (unless (rassoc native found :test #'string=)
+                   (push (cons (%browser-name program) native) found))))))
+      (when (and env (plusp (length env)))
+        (add env (probe-file env)))
+      (dolist (path *browser-executable-candidates*)
+        (add path (probe-file path)))
+      (dolist (name *browser-executable-names*)
+        (add name (%on-path name))))
+    (nreverse found)))
+
+(defun find-browser-executable (&optional name)
+  "The program of the first of INSTALLED-BROWSERS, or of the first with NAME
+   (:CHROME, :EDGE, ...). → native namestring, or NIL."
+  (let ((browsers (installed-browsers)))
+    (cdr (if name (assoc name browsers) (first browsers)))))
 
 ;;; --- websocket transport -------------------------------------------------
 
@@ -293,12 +318,13 @@
                                   timeout (uiop:native-namestring log)))))
       (sleep 0.05))))
 
-(defun launch-browser (&key executable (headless t) args user-data-dir
+(defun launch-browser (&key executable browser (headless t) args user-data-dir
                          (url "about:blank") (timeout 30)
                          (sandbox (not (%root-p))) ws-backend)
   "Start Chrome / Chromium / Edge with remote debugging and → a connected
    CHROME-BROWSER-BACKEND on its page (Playwright's chromium.launch() +
-   new_page()). EXECUTABLE defaults to FIND-BROWSER-EXECUTABLE. HEADLESS
+   new_page()). EXECUTABLE defaults to FIND-BROWSER-EXECUTABLE of BROWSER, a
+   name of INSTALLED-BROWSERS (:CHROME, :EDGE, ...; NIL: the first). HEADLESS
    adds --headless=new. USER-DATA-DIR defaults to a temporary profile,
    deleted on CLOSE-BROWSER. ARGS are extra command-line flags; URL is the
    first page. TIMEOUT (seconds) bounds the start and each command. SANDBOX
@@ -306,9 +332,10 @@
    refuses to start sandboxed). The browser's output goes to chrome.log in
    the temporary directory."
   (let* ((exe (or executable
-                  (find-browser-executable)
+                  (find-browser-executable browser)
                   (error 'browser-error
-                         :message "no Chrome / Chromium / Edge found: pass :executable or set CHROME_PATH")))
+                         :message (format nil "no ~:[Chrome / Chromium / Edge~;~:*~(~a~)~] found~@[ (installed: ~{~(~a~)~^, ~})~]: pass :executable or set CHROME_PATH"
+                                          browser (mapcar #'car (installed-browsers))))))
          (run-dir (%temporary-directory))
          (profile (uiop:ensure-directory-pathname
                    (or user-data-dir (merge-pathnames "profile/" run-dir))))
