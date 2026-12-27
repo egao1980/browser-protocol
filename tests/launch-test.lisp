@@ -151,6 +151,15 @@
         (ok (typep silent 'browser-protocol:browser-timeout))
         (ok (search "still thinking" (princ-to-string silent))))))
 
+(deftest root-has-no-sandbox
+  ;; #41: on every Lisp. The stand-in prints its arguments.
+  (if (uiop:os-windows-p)
+      (skip "no uid here")
+      (let ((root (string= "0" (uiop:run-program '("id" "-u") :output '(:string :stripped t))))
+            (argv (browser-protocol:browser-error-log-tail (%start-stand-in "echo \"$@\""))))
+        (ok (eq root (browser-protocol::%root-p)))
+        (ok (eq root (and (search "--no-sandbox" argv) t))))))
+
 ;;; The command line itself, with no real browser: a stand-in executable
 ;;; writes its arguments to a file and exits, so LAUNCH-BROWSER fails, and
 ;;; the file shows what Chrome would have been given.

@@ -281,8 +281,11 @@
                     ws-url ws-backend))
 
 (defun %root-p ()
-  #+(and sbcl unix) (zerop (sb-unix:unix-getuid))
-  #-(and sbcl unix) nil)
+  (and (not (uiop:os-windows-p))
+       (handler-case (string= "0" (string-trim '(#\Newline)
+                                               (nth-value 1 (stack-process:run '("id" "-u")
+                                                                               :output :string))))
+         (stack-process:process-error () nil))))
 
 (defun %temporary-directory ()
   (let ((dir (uiop:ensure-directory-pathname
